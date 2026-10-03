@@ -3,20 +3,22 @@
 MealAgent — Meal Planner
 Run: python meal_planner.py
 
-Output is obtained via forced tool use: the MealPlan schema is passed to the
-API as a tool and `tool_choice` requires the model to call it. The plan comes
-back as a parsed dict in the tool_use block's `input`, so there is no prose
-preamble to strip, no markdown fences to handle, and no JSON parsing step.
+Output is obtained via structured outputs: the MealPlan JSON schema is passed
+as `output_config.format`, and the API constrains generation to it. The
+staple/quantity rule is part of that schema (StapleItem | FreshItem), so a plan
+that breaks it cannot be generated. The response is a single JSON text block,
+revalidated locally with Pydantic.
 """
 
 import argparse
 import json
 import sys
 from pathlib import Path
+from typing import Literal
 
 import anthropic
 from dotenv import load_dotenv
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 import feedback
 import pantry
@@ -24,61 +26,81 @@ import pantry_snapshot
 
 load_dotenv()
 
-MODEL = "claude-sonnet-4-6"
-MAX_TOKENS = 8192
-TOOL_NAME = "submit_meal_plan"
+MODEL = "claude-sonnet-5-5"
+# Sonnet 5.5 always thinks, and thinking tokens count against this cap.
+MAX_TOKENS = 16000
 # 2 meal-prep + 2 quick meals, per preferences.md. Used only for a warning.
 EXPECTED_MEALS = 4
 
 # ── Pydantic models ───────────────────────────────────────────────────────────
-# Field descriptions are surfaced to the model through the tool schema, so keep
-# them accurate — they are load-bearing prompt text, not just documentation.
+# Field descriptions are surfaced to the model through the output schema, so
+# keep them accurate — they are load-bearing prompt text, not just docs.
+#
+# Every model forbids extra keys (-> additionalProperties: false) and has no
+# defaults (-> every property required), as structured outputs expects.
 
-class Ingredient(BaseModel):
-    name: str = Field(
+ITEM_NAME_DESCRIPTION = (
+    "Simplest common name for the item. If it corresponds to a pantry staple, "
+    "use the exact name as it appears in pantry_snapshot.json."
+)
+
+class StapleItem(BaseModel):
+    """A reusable pantry-type item. The pantry tracks presence, not amounts."""
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(description=ITEM_NAME_DESCRIPTION)
+    quantity: None = Field(description="Always null for staples.")
+    is_staple: Literal[True] = Field(
         description=(
-            "Simplest common name for the ingredient. If it corresponds to a "
-            "pantry staple, use the exact name as it appears in "
-            "pantry_snapshot.json."
+            "Staple: a reusable pantry-type item (spice, oil, vinegar, sauce, "
+            "condiment, dry good, baking supply, frozen bulk) that lasts beyond "
+            "this week, whether or not it appears in the pantry snapshot."
         )
     )
-    quantity: str | None = Field(
+
+class FreshItem(BaseModel):
+    """Anything consumed within the week. Always carries a quantity."""
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(description=ITEM_NAME_DESCRIPTION)
+    quantity: str = Field(
+        description='Amount with units (e.g. "400g", "2 fillets", "1 head").'
+    )
+    is_staple: Literal[False] = Field(
         description=(
-            "Always null when is_staple is true. Always a string with units "
-            'when is_staple is false (e.g. "400g", "2 fillets", "1 head").'
+            "Not a staple: produce, meat, fish, dairy, snacks, beverages, and "
+            "anything else used up this week."
         )
     )
-    is_staple: bool = Field(
-        description=(
-            "True for reusable pantry-type items (spices, oils, vinegars, "
-            "sauces, condiments, dry goods, baking supplies, frozen bulk), "
-            "whether or not they appear in the pantry snapshot. False for "
-            "fresh ingredients consumed by the recipe (produce, meat, fish, "
-            "dairy)."
-        )
-    )
+
+    # The API can't enforce minLength, so non-empty is checked here.
+    @field_validator("quantity")
+    @classmethod
+    def _quantity_not_blank(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("fresh item needs a quantity")
+        return v
+
+# Staple or fresh, never a mix: emitted as anyOf in the JSON schema.
+PlanItem = StapleItem | FreshItem
 
 class Meal(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     name: str = Field(description="Dish name.")
     estimated_calories: int | None = Field(
-        default=None,
         description="Realistic calories per serving, for the stated serving size.",
     )
     servings: int = Field(description="Number of servings this meal produces.")
-    ingredients: list[Ingredient]
-
-class OtherItem(BaseModel):
-    name: str = Field(description="Snack, beverage, or other non-meal item.")
-    quantity: str | None = Field(
-        description=(
-            "String with units where the preferences state a specific amount "
-            '(e.g. "2 gallons"); null where discretionary.'
-        )
-    )
+    ingredients: list[PlanItem]
 
 class MealPlan(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     meals: list[Meal]
-    other_items: list[OtherItem]
+    other_items: list[PlanItem] = Field(
+        description="Snacks, beverages, and other non-meal items."
+    )
     notes: str = Field(
         description=(
             "Short plain-language paragraph explaining why this set of meals "
@@ -87,18 +109,16 @@ class MealPlan(BaseModel):
         )
     )
 
-# ── Tool definition ───────────────────────────────────────────────────────────
+# ── Output format ─────────────────────────────────────────────────────────────
 
-def build_tool() -> dict:
-    """Derive the tool schema from the Pydantic model so the two cannot drift."""
-    return {
-        "name": TOOL_NAME,
-        "description": (
-            "Submit the completed weekly meal plan. This is the only way to "
-            "return a result; call it exactly once."
-        ),
-        "input_schema": MealPlan.model_json_schema(),
-    }
+def build_output_format() -> dict:
+    """Derive the output schema from the Pydantic model so the two cannot drift.
+
+    Passed to the API as-is rather than through the SDK's messages.parse():
+    the SDK's schema transform moves `const` into the description, which would
+    turn the is_staple rule back into a mere hint.
+    """
+    return {"type": "json_schema", "schema": MealPlan.model_json_schema()}
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -141,35 +161,34 @@ def build_user_message() -> str:
         print("[warn] feedback.json not found — no history to work from")
         parts.append("## feedback.json\n\nNo feedback history yet.")
 
-    parts.append(
-        f"Generate this week's meal plan now by calling the {TOOL_NAME} tool."
-    )
+    parts.append("Generate this week's meal plan now.")
     return "\n\n---\n\n".join(parts)
 
 # ── Response extraction ───────────────────────────────────────────────────────
 
-def extract_plan_input(response) -> dict:
-    """Pull the tool_use input off the response.
+def extract_plan_text(response) -> str:
+    """Return the JSON text of the plan, exiting on an unusable response.
 
-    Never index content[0] directly — block order is not guaranteed, and any
-    text block the model emits alongside the tool call would break that.
+    The schema is only guaranteed when generation finished normally: a
+    max_tokens cut-off or a refusal can leave partial or non-matching output.
+    Never index content[0] directly — thinking blocks come first.
     """
-    for block in response.content:
-        if block.type == "tool_use" and block.name == TOOL_NAME:
-            return block.input
-
-    # Should not happen with tool_choice forced, but fail loudly if it does.
-    print(f"\n[error] No {TOOL_NAME} tool call in response.")
-    print(f"  stop_reason: {response.stop_reason}")
-    for block in response.content:
-        detail = getattr(block, "text", None) or getattr(block, "name", "")
-        print(f"  block: {block.type} {detail!r}")
     if response.stop_reason == "max_tokens":
         print(
-            f"\n  Hint: hit the {MAX_TOKENS} token cap mid-call. "
+            f"\n[error] Hit the {MAX_TOKENS} token cap mid-plan. "
             "Raise MAX_TOKENS and retry."
         )
-    sys.exit(1)
+        sys.exit(1)
+    if response.stop_reason == "refusal":
+        details = response.stop_details
+        print(f"\n[error] The model declined the request: {details}")
+        sys.exit(1)
+
+    text = "".join(b.text for b in response.content if b.type == "text")
+    if not text:
+        print(f"\n[error] No plan text in response (stop_reason: {response.stop_reason}).")
+        sys.exit(1)
+    return text
 
 # ── Guards and checks ─────────────────────────────────────────────────────────
 
@@ -201,16 +220,15 @@ def warn_on_plan_issues(plan: MealPlan) -> None:
     if len(plan.meals) != EXPECTED_MEALS:
         warnings.append(f"{len(plan.meals)} meals planned, expected {EXPECTED_MEALS}")
 
-    for meal in plan.meals:
-        for ing in meal.ingredients:
-            name = pantry._normalize(ing.name)
-            where = f"'{ing.name}' in {meal.name}"
-            if ing.is_staple and ing.quantity is not None:
-                warnings.append(f"{where}: staple with a quantity ({ing.quantity})")
-            if not ing.is_staple and ing.quantity is None:
-                warnings.append(f"{where}: fresh ingredient with no quantity")
-            if ing.is_staple and name not in pantry_keys:
-                warnings.append(f"{where}: staple isn't a pantry key (naming drift?)")
+    # The staple/quantity invariant is enforced by the schema itself
+    # (StapleItem | FreshItem); only naming drift is left to check here.
+    items = [(ing, meal.name) for meal in plan.meals for ing in meal.ingredients]
+    items += [(item, "other items") for item in plan.other_items]
+    for item, source in items:
+        if item.is_staple and pantry._normalize(item.name) not in pantry_keys:
+            warnings.append(
+                f"'{item.name}' in {source}: staple isn't a pantry key (naming drift?)"
+            )
 
     for w in warnings:
         print(f"[warn] {w}")
@@ -248,19 +266,18 @@ def main():
         max_tokens=MAX_TOKENS,
         system=system_prompt,
         messages=[{"role": "user", "content": user_message}],
-        tools=[build_tool()],
-        tool_choice={"type": "tool", "name": TOOL_NAME},
+        output_config={"format": build_output_format()},
     )
 
-    data = extract_plan_input(response)
+    text = extract_plan_text(response)
 
-    # The API validates against the tool schema, but it is not a hard
-    # guarantee — revalidate locally so downstream code can trust the shape.
+    # The API constrains output to the schema; revalidate locally anyway, which
+    # also covers the checks the API can't express (non-blank quantity).
     try:
-        plan = MealPlan.model_validate(data)
+        plan = MealPlan.model_validate_json(text)
     except ValidationError as e:
-        print(f"\n[error] Tool input didn't match expected schema:\n{e}")
-        print("\nRaw tool input:\n", json.dumps(data, indent=2))
+        print(f"\n[error] Plan didn't match expected schema:\n{e}")
+        print("\nRaw output:\n", text)
         sys.exit(1)
 
     # Save full output. Dump from the validated model so the file always
@@ -287,7 +304,8 @@ def main():
     print("=" * 52)
     for item in plan.other_items:
         qty = f" — {item.quantity}" if item.quantity else ""
-        print(f"  • {item.name}{qty}")
+        tag = "  [staple]" if item.is_staple else ""
+        print(f"  • {item.name}{qty}{tag}")
 
     print("\n" + "=" * 52)
     print("NOTES")

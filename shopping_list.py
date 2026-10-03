@@ -162,9 +162,9 @@ def save_json(path: Path, data: dict) -> None:
 def flatten_plan(plan: dict) -> list[dict]:
     """Every ingredient of every meal, plus other_items, as flat records.
 
-    Each record: {name, quantity, is_staple, source}. other_items carry
-    is_staple False; the pantry lookup still catches any that are tracked
-    staples (e.g. peanut butter).
+    Each record: {name, quantity, is_staple, source}. Ingredients and
+    other_items share the same shape; is_staple defaults to False for plans
+    written before other_items carried the flag.
     """
     records: list[dict] = []
 
@@ -188,7 +188,7 @@ def flatten_plan(plan: dict) -> list[dict]:
         records.append({
             "name": name,
             "quantity": item.get("quantity"),
-            "is_staple": False,
+            "is_staple": bool(item.get("is_staple", False)),
             "source": "other items",
         })
 
