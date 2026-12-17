@@ -9,11 +9,16 @@ on the week.
 The appended week matches the feedback.json schema:
 
     {
+      "planned_on":  "2026-10-02",                   # date meal_plan.json was generated
       "meals":       ["Beef and Bean Chili", ...],   # meal names only
       "other_items": ["whole milk", ...],            # other item names only
       "notes":       "...",                          # copied from the meal plan
       "feedback":    "..."                           # collected from the user
     }
+
+planned_on lets the planner judge recency by date rather than by counting
+entries, which would treat a ten-week break as one week. Entries recorded
+before the field existed have no date.
 
 Run interactively at the end of the week:
 
@@ -27,7 +32,10 @@ Or non-interactively (e.g. from a wrapper script):
 import argparse
 import json
 import sys
+from datetime import date
 from pathlib import Path
+
+from jsonio import write_json
 
 BASE = Path(__file__).parent
 MEAL_PLAN_FILE = BASE / "meal_plan.json"
@@ -86,11 +94,16 @@ def load_feedback(path: Path) -> dict:
 
 def save_feedback(path: Path, history: dict) -> None:
     """Write feedback history back out, atomically."""
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    with tmp.open("w", encoding="utf-8") as f:
-        json.dump(history, f, indent=2, ensure_ascii=False)
-        f.write("\n")
-    tmp.replace(path)
+    write_json(path, history)
+
+
+def plan_date(path: Path) -> str:
+    """The day the meal plan was generated: its file's modification date.
+
+    meal_planner.py writes the file once and nothing else touches it, so its
+    mtime is the plan's creation date.
+    """
+    return date.fromtimestamp(path.stat().st_mtime).isoformat()
 
 
 def names_from(entries, label: str) -> list[str]:
@@ -106,9 +119,10 @@ def names_from(entries, label: str) -> list[str]:
     return names
 
 
-def build_week(plan: dict) -> dict:
+def build_week(plan: dict, planned_on: str | None = None) -> dict:
     """Convert a meal plan into a feedback.json week entry (feedback left blank)."""
-    return {
+    week = {"planned_on": planned_on} if planned_on else {}
+    return week | {
         "meals": names_from(plan.get("meals"), "meal"),
         "other_items": names_from(plan.get("other_items"), "other item"),
         "notes": str(plan.get("notes", "")).strip(),
@@ -206,7 +220,7 @@ examples:
 
     plan = load_meal_plan(args.meal_plan)
     history = load_feedback(args.feedback_file)
-    week = build_week(plan)
+    week = build_week(plan, planned_on=plan_date(args.meal_plan))
 
     if not week["meals"]:
         print("[error] Meal plan contains no meals — nothing to record.")

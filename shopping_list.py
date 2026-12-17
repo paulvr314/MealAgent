@@ -15,10 +15,14 @@ flag, is the authority on what counts as a staple:
                                 vs "sesame oil"); never auto-added.
       - otherwise           ->  fresh section, with its quantity.
 
-Why the pantry wins: pantry_snapshot.json only lists "have" items, so the
-planner can't see that an out-of-stock staple is tracked and marks it
-is_staple: false. Trusting that flag would buy the staple as "fresh" and
-never flip it back to "have".
+Why the pantry wins: the planner's is_staple flag is a guess. If it marks a
+tracked staple is_staple: false, trusting the flag would buy it as "fresh"
+and never flip it back to "have".
+
+Drift check: a fresh or untracked line whose name is close to a pantry key
+('frozen shelled edamame' vs 'frozen edamame') gets that key attached as a
+`near_matches` hint. It's printed on the list and repeated by `confirm`, but
+never acted on automatically.
 
 Generating the list is read-only. It writes shopping_list.json; once the
 order is placed, `shopping_list.py confirm` marks the restocked staples as
@@ -35,9 +39,9 @@ import sys
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from types import SimpleNamespace
 
 import pantry
+from jsonio import write_json
 
 BASE = Path(__file__).parent
 MEAL_PLAN_FILE = BASE / "meal_plan.json"
@@ -58,6 +62,8 @@ class ShoppingItem:
     # Which meals / sections asked for this item — handy when the list looks
     # surprising and you want to know where a line came from.
     sources: list[str] = field(default_factory=list)
+    # Pantry keys this name is suspiciously close to (possible naming drift).
+    near_matches: list[str] = field(default_factory=list)
 
     def __str__(self) -> str:
         return f"{self.name} — {self.quantity}" if self.quantity else self.name
@@ -68,6 +74,7 @@ class ShoppingItem:
             "quantity": self.quantity,
             "is_staple": self.is_staple,
             "sources": self.sources,
+            "near_matches": self.near_matches,
         }
 
 
@@ -150,15 +157,6 @@ def load_meal_plan(path: Path = MEAL_PLAN_FILE) -> dict:
     return plan
 
 
-def save_json(path: Path, data: dict) -> None:
-    """Write JSON atomically."""
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    with tmp.open("w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, ensure_ascii=False)
-        f.write("\n")
-    tmp.replace(path)
-
-
 def flatten_plan(plan: dict) -> list[dict]:
     """Every ingredient of every meal, plus other_items, as flat records.
 
@@ -171,7 +169,7 @@ def flatten_plan(plan: dict) -> list[dict]:
     for meal in plan.get("meals", []):
         meal_name = meal.get("name", "unnamed meal")
         for ingredient in meal.get("ingredients", []):
-            name = pantry._normalize(ingredient.get("name", ""))
+            name = pantry.normalize(ingredient.get("name", ""))
             if not name:
                 continue
             records.append({
@@ -182,7 +180,7 @@ def flatten_plan(plan: dict) -> list[dict]:
             })
 
     for item in plan.get("other_items", []):
-        name = pantry._normalize(item.get("name", ""))
+        name = pantry.normalize(item.get("name", ""))
         if not name:
             continue
         records.append({
@@ -237,6 +235,10 @@ def generate_shopping_list(plan: dict) -> ShoppingList:
         else:
             _add(fresh, record, staple=False)
 
+    # Only lines that aren't already pantry keys can be drift.
+    for item in [*fresh.values(), *untracked.values()]:
+        item.near_matches = pantry.find_near_matches(item.name, pantry_state)
+
     def by_name(bucket: dict[str, ShoppingItem]) -> list[ShoppingItem]:
         return sorted(bucket.values(), key=lambda i: i.name)
 
@@ -272,9 +274,23 @@ def confirm(path: Path = SHOPPING_LIST_FILE) -> None:
     names = [item["name"] for item in saved.get("restock", [])]
     if names:
         print("Restocking pantry:")
-        pantry.cmd_stock(SimpleNamespace(items=names, yes=False, no=True))
+        updated, untracked_now = pantry.mark_in_stock(names)
+        for name in updated:
+            print(f"  ✓  '{name}' marked as in stock.")
+        for name in untracked_now:
+            print(f"  -  '{name}' is no longer tracked, skipping.")
     else:
         print("No staples to restock.")
+
+    # Bought as fresh, but probably a pantry staple under another name. Left
+    # alone, the pantry key would stay "out" forever.
+    drift = [i for i in saved.get("fresh", []) if i.get("near_matches")]
+    if drift:
+        print("\nBought as fresh, but close to a pantry staple. If it's the same thing,")
+        print("mark the staple in stock:")
+        for item in drift:
+            keys = " ".join(f'"{k}"' for k in item["near_matches"])
+            print(f"  {item['name']:<30} ->  pantry.py stock {keys} --no")
 
     untracked = [item["name"] for item in saved.get("untracked", [])]
     if untracked:
@@ -284,7 +300,7 @@ def confirm(path: Path = SHOPPING_LIST_FILE) -> None:
             print(f'  pantry.py add "{name}" --category <category>')
 
     saved["confirmed_at"] = datetime.now().isoformat(timespec="seconds")
-    save_json(path, saved)
+    write_json(path, saved)
     print("\nConfirmed. If the store was out of something, run: pantry.py out \"<item>\"")
 
 
@@ -292,20 +308,27 @@ def confirm(path: Path = SHOPPING_LIST_FILE) -> None:
 # Output
 # ---------------------------------------------------------------------------
 
+def _drift_hint(item: ShoppingItem) -> str:
+    if not item.near_matches:
+        return ""
+    keys = ", ".join(f"'{k}'" for k in item.near_matches)
+    return f"   ⚠ pantry has {keys}"
+
+
 def format_shopping_list(shopping_list: ShoppingList, *, flat: bool = False) -> str:
     lines: list[str] = []
 
     if flat:
         lines.append("\nShopping list:\n")
         for item in shopping_list.items:
-            lines.append(f"  □  {item}")
+            lines.append(f"  □  {item}{_drift_hint(item)}")
         lines.append("")
     else:
         lines.append("\nShopping list\n")
         lines.append("  FRESH THIS WEEK")
         if shopping_list.fresh:
             for item in shopping_list.fresh:
-                lines.append(f"    □  {item}")
+                lines.append(f"    □  {item}{_drift_hint(item)}")
         else:
             lines.append("    (nothing)")
         lines.append("")
@@ -319,7 +342,7 @@ def format_shopping_list(shopping_list: ShoppingList, *, flat: bool = False) -> 
         if shopping_list.untracked:
             lines.append("  UNTRACKED STAPLES  (not pantry keys — check for naming drift)")
             for item in shopping_list.untracked:
-                lines.append(f"    □  {item.name}")
+                lines.append(f"    □  {item.name}{_drift_hint(item)}")
             lines.append("")
 
     total = len(shopping_list.items)
@@ -394,8 +417,15 @@ def main() -> None:
             f"(from: {', '.join(item.sources)}). Possible naming drift.",
             file=sys.stderr,
         )
+    for item in shopping_list.fresh:
+        if item.near_matches:
+            print(
+                f"[warn] fresh item '{item.name}' looks like pantry staple "
+                f"{', '.join(repr(k) for k in item.near_matches)}. Possible naming drift.",
+                file=sys.stderr,
+            )
 
-    save_json(SHOPPING_LIST_FILE, {
+    write_json(SHOPPING_LIST_FILE, {
         "generated_at": datetime.now().isoformat(timespec="seconds"),
         "plan": str(Path(args.plan).resolve()),
         "confirmed_at": None,

@@ -16,7 +16,10 @@ pantry.json is expected to live in the same directory as this script.
 import argparse
 import json
 import sys
+from collections.abc import Iterable
 from pathlib import Path
+
+from jsonio import write_json
 
 PANTRY_FILE = Path(__file__).parent / "pantry.json"
 
@@ -29,11 +32,41 @@ KNOWN_CATEGORIES = {
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _normalize(name: str) -> str:
+def normalize(name: str) -> str:
     """Canonical form: stripped, lowercased, single-spaced.
     Prevents naming drift ('Soy Sauce' vs 'soy sauce' vs 'soy  sauce').
     """
     return " ".join(name.strip().lower().split())
+
+
+def find_near_matches(name: str, keys: Iterable[str]) -> list[str]:
+    """Pantry keys that `name` probably refers to, for naming-drift warnings.
+
+    A key is a near match when it ends in the same word as `name` (the head
+    noun: 'oil', 'edamame', 'paprika') and one name's words are a subset of
+    the other's:
+
+        'frozen shelled edamame'  ->  'frozen edamame'
+        'toasted sesame oil'      ->  'sesame oil'
+        'paprika'                 ->  'smoked paprika', 'sweet paprika'
+
+    The shared-head rule stops 'rice crackers' matching 'rice'. An exact match
+    is not a near match. Heuristic only: callers warn, they never reclassify.
+    """
+    name = normalize(name)
+    words = name.split()
+    if not words:
+        return []
+    tokens = set(words)
+    matches = []
+    for key in keys:
+        key_words = key.split()
+        if key == name or not key_words or key_words[-1] != words[-1]:
+            continue
+        key_tokens = set(key_words)
+        if key_tokens <= tokens or tokens <= key_tokens:
+            matches.append(key)
+    return sorted(matches)
 
 
 def load_pantry() -> dict:
@@ -45,11 +78,36 @@ def load_pantry() -> dict:
 
 def save_pantry(pantry: dict) -> None:
     """Write pantry.json atomically, so a crash mid-write can't wipe it."""
-    tmp = PANTRY_FILE.with_suffix(PANTRY_FILE.suffix + ".tmp")
-    with tmp.open("w", encoding="utf-8") as f:
-        json.dump(pantry, f, indent=2, ensure_ascii=False)
-        f.write("\n")
-    tmp.replace(PANTRY_FILE)
+    write_json(PANTRY_FILE, pantry)
+
+
+def mark_in_stock(names: Iterable[str]) -> tuple[list[str], list[str]]:
+    """Set every tracked name to "have". Never prompts, never adds items.
+
+    Returns (updated, untracked), both normalised and de-duplicated. This is
+    the scripted equivalent of `pantry.py stock ... --no`.
+    """
+    pantry = load_pantry()
+    updated, untracked = [], []
+    for name in dict.fromkeys(normalize(n) for n in names):
+        if not name:
+            continue
+        if name in pantry:
+            pantry[name]["status"] = "have"
+            updated.append(name)
+        else:
+            untracked.append(name)
+    if updated:
+        save_pantry(pantry)
+    return updated, untracked
+
+
+def _add_as_uncategorized(names: list[str]) -> None:
+    """Start tracking `names` as in stock, category "uncategorized"."""
+    pantry = load_pantry()
+    for name in names:
+        pantry[name] = {"status": "have", "category": "uncategorized"}
+    save_pantry(pantry)
 
 
 # ---------------------------------------------------------------------------
@@ -65,8 +123,8 @@ def cmd_list(args) -> None:
         items = [(k, v) for k, v in items if v["status"] == args.status]
 
     if args.category:
-        cat = _normalize(args.category)
-        items = [(k, v) for k, v in items if _normalize(v.get("category", "")) == cat]
+        cat = normalize(args.category)
+        items = [(k, v) for k, v in items if normalize(v.get("category", "")) == cat]
 
     if args.json:
         # Machine-readable output: plain dict, suitable for piping into the
@@ -109,7 +167,7 @@ def cmd_list(args) -> None:
 def cmd_add(args) -> None:
     """Add a new item to tracking. Exits with error if already tracked."""
     pantry = load_pantry()
-    name = _normalize(args.item)
+    name = normalize(args.item)
 
     if name in pantry:
         existing = pantry[name]
@@ -120,7 +178,7 @@ def cmd_add(args) -> None:
         )
         sys.exit(1)
 
-    category = _normalize(args.category) if args.category else "uncategorized"
+    category = normalize(args.category) if args.category else "uncategorized"
     if args.category and category not in KNOWN_CATEGORIES:
         print(
             f"Warning: '{category}' is not a standard category. "
@@ -138,7 +196,7 @@ def cmd_add(args) -> None:
 def cmd_remove(args) -> None:
     """Stop tracking an item. Exits with error if not found."""
     pantry = load_pantry()
-    name = _normalize(args.item)
+    name = normalize(args.item)
 
     if name not in pantry:
         print(f"'{name}' is not tracked. Nothing to remove.")
@@ -159,21 +217,9 @@ def cmd_stock(args) -> None:
         pantry.py stock item1 item2 ... --no
     This silently skips any item that isn't tracked rather than prompting.
     """
-    pantry = load_pantry()
-    names = [_normalize(n) for n in args.items]
-    updated, unknown = [], []
-
-    for name in names:
-        if name in pantry:
-            pantry[name]["status"] = "have"
-            updated.append(name)
-        else:
-            unknown.append(name)
-
-    if updated:
-        save_pantry(pantry)
-        for name in updated:
-            print(f"  ✓  '{name}' marked as in stock.")
+    updated, unknown = mark_in_stock(args.items)
+    for name in updated:
+        print(f"  ✓  '{name}' marked as in stock.")
 
     if not unknown:
         return
@@ -181,13 +227,9 @@ def cmd_stock(args) -> None:
     # Resolve unknown items ------------------------------------------------
     if args.yes:
         # Non-interactive: add all unknown items under "uncategorized"
+        _add_as_uncategorized(unknown)
         for name in unknown:
-            pantry[name] = {
-                "status": "have",
-                "category": "uncategorized",
-            }
             print(f"  +  '{name}' added to pantry and marked as in stock.")
-        save_pantry(pantry)
 
     elif args.no:
         # Non-interactive: skip all unknown items silently (agent-safe)
@@ -206,13 +248,9 @@ def cmd_stock(args) -> None:
             return
 
         if answer == "y":
+            _add_as_uncategorized(unknown)
             for name in unknown:
-                pantry[name] = {
-                    "status": "have",
-                    "category": "uncategorized",
-                }
                 print(f"  +  '{name}' added and marked as in stock.")
-            save_pantry(pantry)
             print(
                 "\nNote: newly added items have category 'uncategorized'. "
                 "Use 'pantry.py remove' and re-add with --category to fix this."
@@ -224,7 +262,7 @@ def cmd_stock(args) -> None:
 def cmd_out(args) -> None:
     """Mark one or more items as depleted. Items not in the pantry are silently ignored."""
     pantry = load_pantry()
-    names = [_normalize(n) for n in args.items]
+    names = [normalize(n) for n in args.items]
     updated, skipped = [], []
 
     for name in names:

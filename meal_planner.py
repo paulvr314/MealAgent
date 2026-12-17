@@ -13,6 +13,7 @@ revalidated locally with Pydantic.
 import argparse
 import json
 import sys
+from datetime import date
 from pathlib import Path
 from typing import Literal
 
@@ -23,6 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 import feedback
 import pantry
 import pantry_snapshot
+from jsonio import write_json
 
 load_dotenv()
 
@@ -41,7 +43,8 @@ EXPECTED_MEALS = 4
 
 ITEM_NAME_DESCRIPTION = (
     "Simplest common name for the item. If it corresponds to a pantry staple, "
-    "use the exact name as it appears in pantry_snapshot.json."
+    "use the exact name as it appears in pantry_snapshot.json (in_stock or "
+    "out_of_stock)."
 )
 
 class StapleItem(BaseModel):
@@ -138,8 +141,10 @@ def read_json(filename: str) -> dict | list | None:
 
 # ── Build user message ────────────────────────────────────────────────────────
 
-def build_user_message() -> str:
-    parts = []
+def build_user_message(today: date | None = None) -> str:
+    today = today or date.today()
+    # The planner judges recency from feedback.json's planned_on dates.
+    parts = [f"## Today's date\n\n{today.isoformat()}"]
 
     preferences = read_text("preferences.md")
     if preferences:
@@ -147,16 +152,16 @@ def build_user_message() -> str:
     else:
         print("[warn] preferences.md not found")
 
-    pantry = read_json("pantry_snapshot.json")
-    if pantry is not None:
-        parts.append(f"## pantry_snapshot.json\n\n{json.dumps(pantry, indent=2)}")
+    snapshot = read_json("pantry_snapshot.json")
+    if snapshot is not None:
+        parts.append(f"## pantry_snapshot.json\n\n{json.dumps(snapshot, indent=2)}")
     else:
         print("[warn] pantry_snapshot.json not found — telling model to assume fully stocked")
         parts.append("## pantry_snapshot.json\n\nFile not present. Assume all common staples are in stock.")
 
-    feedback = read_json("feedback.json")
-    if feedback is not None:
-        parts.append(f"## feedback.json\n\n{json.dumps(feedback, indent=2)}")
+    history = read_json("feedback.json")
+    if history is not None:
+        parts.append(f"## feedback.json\n\n{json.dumps(history, indent=2)}")
     else:
         print("[warn] feedback.json not found — no history to work from")
         parts.append("## feedback.json\n\nNo feedback history yet.")
@@ -225,10 +230,15 @@ def warn_on_plan_issues(plan: MealPlan) -> None:
     items = [(ing, meal.name) for meal in plan.meals for ing in meal.ingredients]
     items += [(item, "other items") for item in plan.other_items]
     for item, source in items:
-        if item.is_staple and pantry._normalize(item.name) not in pantry_keys:
-            warnings.append(
-                f"'{item.name}' in {source}: staple isn't a pantry key (naming drift?)"
-            )
+        name = pantry.normalize(item.name)
+        if name in pantry_keys:
+            continue
+        near = pantry.find_near_matches(name, pantry_keys)
+        hint = f" — pantry has {', '.join(repr(k) for k in near)}" if near else ""
+        if item.is_staple:
+            warnings.append(f"'{item.name}' in {source}: staple isn't a pantry key{hint}")
+        elif near:
+            warnings.append(f"'{item.name}' in {source}: fresh, but close to a staple{hint}")
 
     for w in warnings:
         print(f"[warn] {w}")
@@ -283,7 +293,7 @@ def main():
     # Save full output. Dump from the validated model so the file always
     # reflects the schema rather than whatever extra keys came back.
     out = BASE / "meal_plan.json"
-    out.write_text(plan.model_dump_json(indent=2), encoding="utf-8")
+    write_json(out, plan.model_dump(mode="json"))
     print(f"Saved → {out}\n")
     warn_on_plan_issues(plan)
 

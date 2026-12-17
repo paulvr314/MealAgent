@@ -9,4 +9,5 @@ meal_plan.json
 shopping_list.json
 
 __pycache__/
+.pytest_cache/
 *.tmp
