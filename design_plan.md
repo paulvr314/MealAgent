@@ -2,6 +2,13 @@
 
 Last updated: September 2026
 
+> **Historical document.** This is the original plan, kept for background. Phases 0–3 are
+> built and have since diverged from it in places: `preferences.md` instead of
+> `preferences.json`; the pantry, not a separate staples list, decides what's a staple;
+> the snapshot sent to the planner lists out-of-stock staples as well as in-stock ones; and
+> Phase 4 is planned as a channel adapter (an Instacart link handoff first), not Playwright.
+> `README.md` describes the system as it is.
+
 ## What MealAgent is
 
 An adaptive weekly meal planner that reads what pantry staples you're out of, builds a shopping list, and restocks itself the moment you confirm the order. You still place the order yourself — there is no ordering automation in the MVP.

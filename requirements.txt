@@ -1,3 +1,5 @@
-anthropic 
-pydantic 
-python-dotenv
+# Lower bounds are the versions this was built and tested against.
+# Structured outputs (output_config.format) need a recent anthropic SDK.
+anthropic>=1.4,<2
+pydantic>=2.13,<3
+python-dotenv>=1.0,<2
