@@ -148,7 +148,7 @@
     "category": "baking"
   },
   "black pepper": {
-    "status": "out",
+    "status": "have",
     "category": "spices"
   },
   "garlic powder": {
@@ -256,10 +256,6 @@
     "category": "spices"
   },
   "garlic": {
-    "status": "have",
-    "category": "spices"
-  },
-  "pepper": {
     "status": "have",
     "category": "spices"
   },
