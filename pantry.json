@@ -36,7 +36,7 @@
     "category": "vinegars"
   },
   "soy sauce": {
-    "status": "out",
+    "status": "have",
     "category": "sauces"
   },
   "fish sauce": {
@@ -176,7 +176,7 @@
     "category": "spices"
   },
   "turmeric": {
-    "status": "out",
+    "status": "have",
     "category": "spices"
   },
   "chili flakes": {
