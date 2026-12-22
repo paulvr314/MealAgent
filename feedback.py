@@ -35,6 +35,7 @@ import sys
 from datetime import date
 from pathlib import Path
 
+from errors import MealAgentError
 from jsonio import write_json
 
 BASE = Path(__file__).parent
@@ -49,19 +50,18 @@ FEEDBACK_FILE = BASE / "feedback.json"
 def load_meal_plan(path: Path) -> dict:
     """Read and lightly validate the meal plan."""
     if not path.exists():
-        print(f"[error] {path.name} not found — run meal_planner.py first.")
-        sys.exit(1)
+        raise MealAgentError(f"{path.name} not found — run meal_planner.py first.")
 
     try:
         with path.open(encoding="utf-8") as f:
             plan = json.load(f)
     except json.JSONDecodeError as e:
-        print(f"[error] {path.name} is not valid JSON:\n{e}")
-        sys.exit(1)
+        raise MealAgentError(f"{path.name} is not valid JSON:\n{e}") from e
 
     if not isinstance(plan, dict) or "meals" not in plan:
-        print(f"[error] {path.name} does not look like a meal plan (no 'meals' key).")
-        sys.exit(1)
+        raise MealAgentError(
+            f"{path.name} does not look like a meal plan (no 'meals' key)."
+        )
 
     return plan
 
@@ -69,25 +69,23 @@ def load_meal_plan(path: Path) -> dict:
 def load_feedback(path: Path) -> dict:
     """Read feedback history, creating an empty structure if the file is absent."""
     if not path.exists():
-        print(f"[info] {path.name} not found — starting a new history.")
         return {"weeks": []}
 
     try:
         with path.open(encoding="utf-8") as f:
             history = json.load(f)
     except json.JSONDecodeError as e:
-        print(f"[error] {path.name} is not valid JSON:\n{e}")
-        print("Refusing to overwrite it — fix the file by hand first.")
-        sys.exit(1)
+        raise MealAgentError(
+            f"{path.name} is not valid JSON:\n{e}\n"
+            "Refusing to overwrite it — fix the file by hand first."
+        ) from e
 
     if not isinstance(history, dict):
-        print(f"[error] {path.name} should contain a JSON object.")
-        sys.exit(1)
+        raise MealAgentError(f"{path.name} should contain a JSON object.")
 
     history.setdefault("weeks", [])
     if not isinstance(history["weeks"], list):
-        print(f"[error] 'weeks' in {path.name} should be a list.")
-        sys.exit(1)
+        raise MealAgentError(f"'weeks' in {path.name} should be a list.")
 
     return history
 
@@ -136,6 +134,39 @@ def already_recorded(history: dict, week: dict) -> bool:
     if not weeks:
         return False
     return weeks[-1].get("meals") == week["meals"]
+
+
+def prepare_week(
+    plan_path: Path, history_path: Path, *, force: bool = False
+) -> tuple[dict, dict]:
+    """Load the history and build this plan's entry. Writes nothing.
+
+    Returns (history, week); raises if there is nothing to record or the plan
+    is already the latest entry (unless force).
+    """
+    plan = load_meal_plan(plan_path)
+    history = load_feedback(history_path)
+    week = build_week(plan, planned_on=plan_date(plan_path))
+
+    if not week["meals"]:
+        raise MealAgentError("Meal plan contains no meals — nothing to record.")
+    if already_recorded(history, week) and not force:
+        raise MealAgentError(
+            f"The last entry in {history_path.name} already has "
+            "these exact meals.\n"
+            "        This plan looks like it was recorded already. "
+            "Use --force to append anyway."
+        )
+    return history, week
+
+
+def record_week(plan_path: Path, history_path: Path, text: str) -> dict:
+    """Append the current plan plus the user's feedback to the history."""
+    history, week = prepare_week(plan_path, history_path)
+    week["feedback"] = text.strip()
+    history["weeks"].append(week)
+    save_feedback(history_path, history)
+    return week
 
 
 def prompt_for_feedback(week: dict) -> str:
@@ -218,22 +249,14 @@ examples:
     )
     args = parser.parse_args()
 
-    plan = load_meal_plan(args.meal_plan)
-    history = load_feedback(args.feedback_file)
-    week = build_week(plan, planned_on=plan_date(args.meal_plan))
-
-    if not week["meals"]:
-        print("[error] Meal plan contains no meals — nothing to record.")
+    try:
+        history, week = prepare_week(
+            args.meal_plan, args.feedback_file, force=args.force)
+    except MealAgentError as e:
+        print(f"[error] {e}")
         sys.exit(1)
-
-    if already_recorded(history, week) and not args.force:
-        print(
-            f"[error] The last entry in {args.feedback_file.name} already has "
-            "these exact meals.\n"
-            "        This plan looks like it was recorded already. "
-            "Use --force to append anyway."
-        )
-        sys.exit(1)
+    if not args.feedback_file.exists():
+        print(f"[info] {args.feedback_file.name} not found — starting a new history.")
 
     if args.feedback is not None:
         week["feedback"] = args.feedback.strip()

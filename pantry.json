@@ -8,7 +8,7 @@
     "category": "oils"
   },
   "sesame oil": {
-    "status": "out",
+    "status": "have",
     "category": "oils"
   },
   "coconut oil": {
@@ -232,7 +232,7 @@
     "category": "frozen"
   },
   "frozen edamame": {
-    "status": "out",
+    "status": "have",
     "category": "frozen"
   },
   "frozen spinach": {
@@ -266,5 +266,17 @@
   "peanut butter": {
     "status": "have",
     "category": "sauces"
+  },
+  "chili powder": {
+    "status": "have",
+    "category": "uncategorized"
+  },
+  "gochujang": {
+    "status": "have",
+    "category": "uncategorized"
+  },
+  "minced garlic": {
+    "status": "have",
+    "category": "spices"
   }
 }

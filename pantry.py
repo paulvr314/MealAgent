@@ -19,6 +19,7 @@ import sys
 from collections.abc import Iterable
 from pathlib import Path
 
+from errors import MealAgentError
 from jsonio import write_json
 
 PANTRY_FILE = Path(__file__).parent / "pantry.json"
@@ -102,6 +103,51 @@ def mark_in_stock(names: Iterable[str]) -> tuple[list[str], list[str]]:
     return updated, untracked
 
 
+def mark_out(names: Iterable[str]) -> tuple[list[str], list[str]]:
+    """Set every tracked name to "out". Returns (updated, untracked)."""
+    pantry = load_pantry()
+    updated, untracked = [], []
+    for name in (normalize(n) for n in names):
+        if name in pantry:
+            pantry[name]["status"] = "out"
+            updated.append(name)
+        else:
+            untracked.append(name)
+    if updated:
+        save_pantry(pantry)
+    return updated, untracked
+
+
+def add_item(item: str, category: str | None = None) -> tuple[str, str]:
+    """Start tracking an item as in stock. Returns its (name, category)."""
+    pantry = load_pantry()
+    name = normalize(item)
+    if not name:
+        raise MealAgentError("Item name is empty.")
+    if name in pantry:
+        existing = pantry[name]
+        raise MealAgentError(
+            f"'{name}' is already tracked "
+            f"(status: {existing['status']}, "
+            f"category: {existing.get('category', 'uncategorized')})."
+        )
+    category = normalize(category or "") or "uncategorized"
+    pantry[name] = {"status": "have", "category": category}
+    save_pantry(pantry)
+    return name, category
+
+
+def remove_item(item: str) -> str:
+    """Stop tracking an item. Returns its normalised name."""
+    pantry = load_pantry()
+    name = normalize(item)
+    if name not in pantry:
+        raise MealAgentError(f"'{name}' is not tracked. Nothing to remove.")
+    del pantry[name]
+    save_pantry(pantry)
+    return name
+
+
 def _add_as_uncategorized(names: list[str]) -> None:
     """Start tracking `names` as in stock, category "uncategorized"."""
     pantry = load_pantry()
@@ -166,44 +212,28 @@ def cmd_list(args) -> None:
 
 def cmd_add(args) -> None:
     """Add a new item to tracking. Exits with error if already tracked."""
-    pantry = load_pantry()
-    name = normalize(args.item)
-
-    if name in pantry:
-        existing = pantry[name]
-        print(
-            f"'{name}' is already tracked "
-            f"(status: {existing['status']}, "
-            f"category: {existing.get('category', 'uncategorized')})."
-        )
+    try:
+        name, category = add_item(args.item, args.category)
+    except MealAgentError as e:
+        print(e)
         sys.exit(1)
 
-    category = normalize(args.category) if args.category else "uncategorized"
     if args.category and category not in KNOWN_CATEGORIES:
         print(
             f"Warning: '{category}' is not a standard category. "
             f"Known categories: {', '.join(sorted(KNOWN_CATEGORIES))}."
         )
 
-    pantry[name] = {
-        "status": "have",
-        "category": category,
-    }
-    save_pantry(pantry)
     print(f"Added '{name}'  →  category: {category}, status: have.")
 
 
 def cmd_remove(args) -> None:
     """Stop tracking an item. Exits with error if not found."""
-    pantry = load_pantry()
-    name = normalize(args.item)
-
-    if name not in pantry:
-        print(f"'{name}' is not tracked. Nothing to remove.")
+    try:
+        name = remove_item(args.item)
+    except MealAgentError as e:
+        print(e)
         sys.exit(1)
-
-    del pantry[name]
-    save_pantry(pantry)
     print(f"Removed '{name}' from pantry tracking.")
 
 
@@ -261,21 +291,10 @@ def cmd_stock(args) -> None:
 
 def cmd_out(args) -> None:
     """Mark one or more items as depleted. Items not in the pantry are silently ignored."""
-    pantry = load_pantry()
-    names = [normalize(n) for n in args.items]
-    updated, skipped = [], []
+    updated, skipped = mark_out(args.items)
 
-    for name in names:
-        if name in pantry:
-            pantry[name]["status"] = "out"
-            updated.append(name)
-        else:
-            skipped.append(name)
-
-    if updated:
-        save_pantry(pantry)
-        for name in updated:
-            print(f"  ✗  '{name}' marked as depleted.")
+    for name in updated:
+        print(f"  ✗  '{name}' marked as depleted.")
 
     for name in skipped:
         print(f"  -  '{name}' not tracked, ignoring.")

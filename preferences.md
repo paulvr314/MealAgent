@@ -9,9 +9,7 @@
 **Daily targets:** 3,100–3,300 calories, at least 110g protein. Meals should also support
 adequate iron intake and include a reasonable amount of fruit and vegetables across the week.
 
-I will aim for about 1000 calories for lunch, and 1100 to 1300 calories for dinner. 1000-1500 calories each week
-will come from snacks that are not part of the meal plan. Another 4000-4500 calories will come from eating out.
-Therefor the meal plan should account for approximately 17000 to 17500 calories per week.
+I will aim for about 1000 calories for lunch, and 1100 to 1300 calories for dinner. Note that 1000-1500 calories each week will come from snacks that are not part of the meal plan. Another 4000-4500 calories will come from eating out.
 
 ---
 

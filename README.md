@@ -3,7 +3,7 @@
 An adaptive weekly grocery system. It reads your preferences, pantry and past feedback,
 asks Claude for a weekly meal plan, and turns that plan into a shopping list. Ordering
 is manual; a `confirm` step closes the loop afterwards. Everything is local: Python
-scripts and flat JSON files, with no server or database.
+scripts and flat JSON files, with an optional browser UI and no database.
 
 ## Setup
 
@@ -23,7 +23,23 @@ ANTHROPIC_API_KEY=sk-ant-...
 
 Edit `preferences.md` to describe how you eat. It is the planner's authoritative source.
 
-## Weekly workflow
+## Browser UI
+
+```powershell
+python app.py        # opens http://127.0.0.1:8765; Ctrl-C to stop
+```
+
+Everything below, on one page with three tabs:
+
+- **This week** walks through Plan → Shop → Confirm → Feedback and highlights the next step.
+- **Pantry** shows staples by category. Click one to switch it between in stock and out.
+- **History** lists past weeks with your feedback.
+
+It uses the same files as the commands, so you can mix the two freely. Only this computer
+can reach it; use "Copy list" to take the shopping list with you. Options: `--port`,
+`--no-browser`.
+
+## Weekly workflow (command line)
 
 ```powershell
 python meal_planner.py        # 1. generate meal_plan.json
@@ -79,6 +95,7 @@ make no API calls.
 
 | File | Purpose |
 |---|---|
+| `app.py` / `ui/` | Browser UI: local server / page |
 | `preferences.md` | How you eat (input) |
 | `meal_planner_prompt.md` | Planner system prompt |
 | `pantry.json` / `pantry_snapshot.json` | Pantry state / `in_stock` + `out_of_stock` snapshot sent to the planner |

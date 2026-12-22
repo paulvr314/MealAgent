@@ -24,6 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 import feedback
 import pantry
 import pantry_snapshot
+from errors import MealAgentError
 from jsonio import write_json
 
 load_dotenv()
@@ -172,27 +173,25 @@ def build_user_message(today: date | None = None) -> str:
 # ── Response extraction ───────────────────────────────────────────────────────
 
 def extract_plan_text(response) -> str:
-    """Return the JSON text of the plan, exiting on an unusable response.
+    """Return the JSON text of the plan; raise on an unusable response.
 
     The schema is only guaranteed when generation finished normally: a
     max_tokens cut-off or a refusal can leave partial or non-matching output.
     Never index content[0] directly — thinking blocks come first.
     """
     if response.stop_reason == "max_tokens":
-        print(
-            f"\n[error] Hit the {MAX_TOKENS} token cap mid-plan. "
+        raise MealAgentError(
+            f"Hit the {MAX_TOKENS} token cap mid-plan. "
             "Raise MAX_TOKENS and retry."
         )
-        sys.exit(1)
     if response.stop_reason == "refusal":
-        details = response.stop_details
-        print(f"\n[error] The model declined the request: {details}")
-        sys.exit(1)
+        raise MealAgentError(
+            f"The model declined the request: {response.stop_details}")
 
     text = "".join(b.text for b in response.content if b.type == "text")
     if not text:
-        print(f"\n[error] No plan text in response (stop_reason: {response.stop_reason}).")
-        sys.exit(1)
+        raise MealAgentError(
+            f"No plan text in response (stop_reason: {response.stop_reason}).")
     return text
 
 # ── Guards and checks ─────────────────────────────────────────────────────────
@@ -210,15 +209,14 @@ def check_previous_plan_recorded() -> None:
     history = feedback.load_feedback(feedback.FEEDBACK_FILE)
     if feedback.already_recorded(history, feedback.build_week(plan)):
         return
-    print(
-        "[error] meal_plan.json holds a plan that isn't in feedback.json yet.\n"
+    raise MealAgentError(
+        "meal_plan.json holds a plan that isn't in feedback.json yet.\n"
         "        Run feedback.py to record it first, or pass --force to "
         "overwrite it."
     )
-    sys.exit(1)
 
-def warn_on_plan_issues(plan: MealPlan) -> None:
-    """Print warnings for invariant violations the schema can't express."""
+def plan_warnings(plan: MealPlan) -> list[str]:
+    """Describe invariant violations the schema can't express."""
     pantry_keys = set(pantry.load_pantry())
     warnings = []
 
@@ -240,35 +238,32 @@ def warn_on_plan_issues(plan: MealPlan) -> None:
         elif near:
             warnings.append(f"'{item.name}' in {source}: fresh, but close to a staple{hint}")
 
-    for w in warnings:
+    return warnings
+
+def warn_on_plan_issues(plan: MealPlan) -> None:
+    for w in plan_warnings(plan):
         print(f"[warn] {w}")
 
-# ── Main ──────────────────────────────────────────────────────────────────────
+# ── Generation ────────────────────────────────────────────────────────────────
 
-def main():
-    parser = argparse.ArgumentParser(
-        prog="meal_planner.py",
-        description="Generate this week's meal plan into meal_plan.json.",
-    )
-    parser.add_argument(
-        "--force", action="store_true",
-        help="Overwrite meal_plan.json even if feedback.py hasn't recorded it",
-    )
-    args = parser.parse_args()
+def generate_plan(*, force: bool = False, client=None) -> MealPlan:
+    """Generate, validate and save this week's plan. Makes one paid API call.
 
-    if not args.force:
+    meal_plan.json is only written once the new plan has validated, so any
+    failure leaves the previous plan in place.
+    """
+    if not force:
         check_previous_plan_recorded()
 
     system_prompt = read_text("meal_planner_prompt.md")
     if not system_prompt:
-        print("[error] meal_planner_prompt.md not found — cannot continue")
-        sys.exit(1)
+        raise MealAgentError("meal_planner_prompt.md not found — cannot continue")
 
     # build pantry snapshot
     pantry_snapshot.main()
     user_message = build_user_message()
 
-    client = anthropic.Anthropic()
+    client = client or anthropic.Anthropic()
     print("Calling Claude API…")
 
     response = client.messages.create(
@@ -286,15 +281,38 @@ def main():
     try:
         plan = MealPlan.model_validate_json(text)
     except ValidationError as e:
-        print(f"\n[error] Plan didn't match expected schema:\n{e}")
-        print("\nRaw output:\n", text)
+        raise MealAgentError(
+            f"Plan didn't match expected schema:\n{e}",
+            detail=f"Raw output:\n{text}",
+        ) from e
+
+    # Dump from the validated model so the file always reflects the schema
+    # rather than whatever extra keys came back.
+    write_json(BASE / "meal_plan.json", plan.model_dump(mode="json"))
+    return plan
+
+# ── Main ──────────────────────────────────────────────────────────────────────
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="meal_planner.py",
+        description="Generate this week's meal plan into meal_plan.json.",
+    )
+    parser.add_argument(
+        "--force", action="store_true",
+        help="Overwrite meal_plan.json even if feedback.py hasn't recorded it",
+    )
+    args = parser.parse_args()
+
+    try:
+        plan = generate_plan(force=args.force)
+    except MealAgentError as e:
+        print(f"[error] {e}")
+        if e.detail:
+            print(f"\n{e.detail}")
         sys.exit(1)
 
-    # Save full output. Dump from the validated model so the file always
-    # reflects the schema rather than whatever extra keys came back.
-    out = BASE / "meal_plan.json"
-    write_json(out, plan.model_dump(mode="json"))
-    print(f"Saved → {out}\n")
+    print(f"Saved → {BASE / 'meal_plan.json'}\n")
     warn_on_plan_issues(plan)
 
     # Print readable summary

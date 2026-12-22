@@ -41,6 +41,7 @@ from datetime import datetime
 from pathlib import Path
 
 import pantry
+from errors import MealAgentError
 from jsonio import write_json
 
 BASE = Path(__file__).parent
@@ -250,31 +251,66 @@ def generate_shopping_list(plan: dict) -> ShoppingList:
     )
 
 
+def build_and_save(plan_path: Path, list_path: Path) -> ShoppingList:
+    """Generate the list for a plan and write it, unconfirmed, to list_path."""
+    shopping_list = generate_shopping_list(load_meal_plan(plan_path))
+    write_json(list_path, {
+        "generated_at": datetime.now().isoformat(timespec="seconds"),
+        "plan": str(plan_path.resolve()),
+        "confirmed_at": None,
+        **shopping_list.as_dict(),
+    })
+    return shopping_list
+
+
 # ---------------------------------------------------------------------------
 # Confirm
 # ---------------------------------------------------------------------------
 
-def confirm(path: Path = SHOPPING_LIST_FILE) -> None:
+@dataclass
+class ConfirmResult:
+    saved: dict                 # the shopping list, with confirmed_at set
+    already_confirmed: bool = False
+    updated: list[str] = field(default_factory=list)
+    untracked_now: list[str] = field(default_factory=list)
+
+
+def confirm_list(path: Path) -> ConfirmResult:
     """Mark the saved list's restock staples as in stock, through pantry.py.
 
     Uses `stock --no` semantics: anything that isn't tracked is skipped, never
     auto-added. Running it twice is a no-op.
     """
     if not path.exists():
-        print(f"No saved shopping list at {path} — run shopping_list.py first.",
-              file=sys.stderr)
-        sys.exit(1)
+        raise MealAgentError(
+            f"No saved shopping list at {path} — run shopping_list.py first.")
     with path.open(encoding="utf-8") as f:
         saved = json.load(f)
-
     if saved.get("confirmed_at"):
+        return ConfirmResult(saved, already_confirmed=True)
+
+    updated, untracked_now = pantry.mark_in_stock(
+        item["name"] for item in saved.get("restock", []))
+    saved["confirmed_at"] = datetime.now().isoformat(timespec="seconds")
+    write_json(path, saved)
+    return ConfirmResult(saved, updated=updated, untracked_now=untracked_now)
+
+
+def confirm(path: Path = SHOPPING_LIST_FILE) -> None:
+    """The `confirm` command: confirm_list plus a printed report."""
+    try:
+        result = confirm_list(path)
+    except MealAgentError as e:
+        print(e, file=sys.stderr)
+        sys.exit(1)
+    saved, updated, untracked_now = result.saved, result.updated, result.untracked_now
+
+    if result.already_confirmed:
         print(f"This list was already confirmed at {saved['confirmed_at']}. Nothing to do.")
         return
 
-    names = [item["name"] for item in saved.get("restock", [])]
-    if names:
+    if saved.get("restock"):
         print("Restocking pantry:")
-        updated, untracked_now = pantry.mark_in_stock(names)
         for name in updated:
             print(f"  ✓  '{name}' marked as in stock.")
         for name in untracked_now:
@@ -299,8 +335,6 @@ def confirm(path: Path = SHOPPING_LIST_FILE) -> None:
         for name in untracked:
             print(f'  pantry.py add "{name}" --category <category>')
 
-    saved["confirmed_at"] = datetime.now().isoformat(timespec="seconds")
-    write_json(path, saved)
     print("\nConfirmed. If the store was out of something, run: pantry.py out \"<item>\"")
 
 
@@ -404,12 +438,10 @@ def main() -> None:
         return
 
     try:
-        plan = load_meal_plan(Path(args.plan))
+        shopping_list = build_and_save(Path(args.plan), SHOPPING_LIST_FILE)
     except (FileNotFoundError, ValueError, json.JSONDecodeError) as exc:
         print(f"Could not read the meal plan: {exc}", file=sys.stderr)
         sys.exit(1)
-
-    shopping_list = generate_shopping_list(plan)
 
     for item in shopping_list.untracked:
         print(
@@ -424,13 +456,6 @@ def main() -> None:
                 f"{', '.join(repr(k) for k in item.near_matches)}. Possible naming drift.",
                 file=sys.stderr,
             )
-
-    write_json(SHOPPING_LIST_FILE, {
-        "generated_at": datetime.now().isoformat(timespec="seconds"),
-        "plan": str(Path(args.plan).resolve()),
-        "confirmed_at": None,
-        **shopping_list.as_dict(),
-    })
 
     if args.json:
         print(json.dumps(shopping_list.as_dict(), indent=2))

@@ -6,6 +6,7 @@ import pytest
 from pydantic import ValidationError
 
 import meal_planner as mp
+from errors import MealAgentError
 
 
 def fresh(name, quantity="1"):
@@ -101,6 +102,6 @@ def test_extract_skips_thinking_blocks():
 
 
 @pytest.mark.parametrize("stop_reason", ["max_tokens", "refusal"])
-def test_extract_exits_on_unusable_stop(stop_reason):
-    with pytest.raises(SystemExit):
+def test_extract_raises_on_unusable_stop(stop_reason):
+    with pytest.raises(MealAgentError):
         mp.extract_plan_text(response(stop_reason, SimpleNamespace(type="text", text="{")))
