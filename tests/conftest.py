@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+import order
 import pantry
 import pantry_snapshot
 import shopping_list
@@ -26,6 +27,9 @@ def pantry_file(tmp_path, monkeypatch):
     monkeypatch.setattr(pantry, "PANTRY_FILE", path)
     monkeypatch.setattr(pantry_snapshot, "SNAPSHOT_FILE", tmp_path / "pantry_snapshot.json")
     monkeypatch.setattr(shopping_list, "SHOPPING_LIST_FILE", tmp_path / "shopping_list.json")
+    monkeypatch.setattr(order, "ORDER_FILE", tmp_path / "order.json")
+    monkeypatch.setattr(order, "PRODUCT_MAP_FILE", tmp_path / "product_map.json")
+    monkeypatch.setattr(order, "DEBUG_FILE", tmp_path / "order_debug.json")
     return path
 
 

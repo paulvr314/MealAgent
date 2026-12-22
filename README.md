@@ -1,9 +1,10 @@
 # MealAgent
 
 An adaptive weekly grocery system. It reads your preferences, pantry and past feedback,
-asks Claude for a weekly meal plan, and turns that plan into a shopping list. Ordering
-is manual; a `confirm` step closes the loop afterwards. Everything is local: Python
-scripts and flat JSON files, with an optional browser UI and no database.
+asks Claude for a weekly meal plan, and turns that plan into a shopping list. It can fill
+your Save-On-Foods cart from the list; you check out and pay. A `confirm` step closes the
+loop afterwards. Everything is local: Python scripts, flat JSON files, an optional browser
+UI and a small Chrome extension.
 
 ## Setup
 
@@ -39,12 +40,38 @@ It uses the same files as the commands, so you can mix the two freely. Only this
 can reach it; use "Copy list" to take the shopping list with you. Options: `--port`,
 `--no-browser`.
 
+## Ordering at Save-On-Foods
+
+One-time setup, in Chrome:
+
+1. Open `chrome://extensions` and turn on **Developer mode**.
+2. Click **Load unpacked** and choose this project's `extension` folder.
+3. Open MealAgent in Chrome at http://127.0.0.1:8765 (the extension only knows this port).
+4. On the **Shop** step, click **Test connection**. It opens a Save-On-Foods window for you
+   to sign in and choose your store, then searches for milk. It adds nothing.
+
+Each week, on the **Shop** step:
+
+1. **Order these groceries** searches the store for each item, and Claude picks products and
+   pack counts (one or two small paid calls).
+2. Check the choices. Swap products, change counts or untick items.
+3. **Fill my cart** adds them and opens your cart. Check it, choose a time and pay.
+4. Confirm the order in MealAgent to restock the pantry.
+
+Leave both windows open and visible while it works. It pauses for you if the store asks for a
+sign-in, a time slot or a check that you're human. It never opens checkout. Products that were
+added are remembered in `product_map.json` and reused next time.
+
+If it can't read the store's page, it saves what it saw to `order_debug.json`. After changing
+or updating the extension, click its reload button in `chrome://extensions`, then reload both
+pages.
+
 ## Weekly workflow (command line)
 
 ```powershell
 python meal_planner.py        # 1. generate meal_plan.json
 python shopping_list.py       # 2. build the shopping list (read-only on the pantry)
-# 3. order the groceries yourself
+# 3. order the groceries yourself, or fill a cart from the browser UI
 python shopping_list.py confirm   # 4. mark restocked staples as in stock
 python feedback.py            # 5. record the plan and your reaction for next week
 ```
@@ -96,6 +123,9 @@ make no API calls.
 | File | Purpose |
 |---|---|
 | `app.py` / `ui/` | Browser UI: local server / page |
+| `order.py` / `extension/` | Product matching and order state / Chrome extension for Save-On-Foods |
+| `order.json` / `order_debug.json` | Current order / what the extension last got stuck on (both gitignored) |
+| `product_map.json` | Products bought before, by item name |
 | `preferences.md` | How you eat (input) |
 | `meal_planner_prompt.md` | Planner system prompt |
 | `pantry.json` / `pantry_snapshot.json` | Pantry state / `in_stock` + `out_of_stock` snapshot sent to the planner |

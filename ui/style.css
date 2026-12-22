@@ -69,6 +69,15 @@ summary { cursor: pointer; color: var(--accent); }
 .check input:checked ~ span { text-decoration: line-through; color: var(--muted); }
 .drift { display: block; font-size: .8125rem; color: var(--warn); }
 
+.items .order-line { display: block; }
+.order-line b { font-weight: 600; }
+.order-line .check input:checked ~ b { text-decoration: none; }
+.order-pick { display: flex; gap: 10px; margin: 6px 0 4px; }
+.order-pick select { flex: 1; min-width: 0; }
+.order-pick input { width: 76px; }
+.note .row { margin-top: 10px; }
+.note ol { margin: 4px 0 0; padding-left: 22px; }
+
 .chips { display: flex; flex-wrap: wrap; gap: 8px; }
 .chip { display: inline-flex; border: 1px solid var(--line); border-radius: 999px; background: var(--card); overflow: hidden; }
 .chip button { border: 0; border-radius: 0; background: none; padding: 5px 12px; }

@@ -71,10 +71,10 @@ async function request(path, body) {
 }
 
 async function refresh() {
-  if (busy) return;
+  if (busy || job) return;       // a running order keeps state up to date itself
   try {
     const fresh = await request("/api/state");
-    if (busy) return;            // an action started meanwhile; its answer is newer
+    if (busy || job) return;     // an action started meanwhile; its answer is newer
     const finished = state && state.generating && !fresh.generating && !fresh.generation_error;
     const changed = loadError || JSON.stringify(fresh) !== JSON.stringify(state);
     state = fresh;
@@ -89,6 +89,10 @@ async function refresh() {
 
 async function act(path, body, done) {
   if (busy) return false;
+  if (job && !path.startsWith("/api/pantry/")) {
+    toast("Wait for the order to finish, or stop it.", true);
+    return false;
+  }
   busy = true;
   render();
   let ok = false;
@@ -111,6 +115,230 @@ async function generate() {
     "This week's plan isn't recorded in your history yet. Generating a new one " +
     "replaces it, and the planner won't know about this week.\n\nReplace it anyway?")) return;
   await act("/api/plan", { force: Boolean(unrecorded) });
+}
+
+// ---- ordering ---------------------------------------------------------------
+
+// The extension does the clicking at Save-On-Foods; this page decides each step.
+// job = { label, done, total, pause } while something is running.
+let job = null, jobError = null;
+const pending = new Map();
+
+window.addEventListener("message", (e) => {
+  const msg = e.data;
+  if (e.source !== window || !msg || msg.from !== "mealagent-extension") return;
+  const finish = pending.get(msg.id);
+  if (finish) { pending.delete(msg.id); finish(msg.answer); }
+});
+window.addEventListener("beforeunload", (e) => { if (job) e.preventDefault(); });
+
+function extension(op, args, timeout = 120000) {
+  return new Promise((resolve) => {
+    const id = crypto.randomUUID();
+    const timer = setTimeout(() => { pending.delete(id); resolve(null); }, timeout);
+    pending.set(id, (answer) => { clearTimeout(timer); resolve(answer); });
+    window.postMessage({ to: "mealagent-extension", id, op, args }, location.origin);
+  });
+}
+
+class Stopped extends Error {}
+
+const progress = (changes) => { Object.assign(job, changes); render(); };
+
+// Wait for Continue or Stop.
+async function pause(message) {
+  const go = await new Promise((resolve) => progress({ pause: { message, resolve } }));
+  progress({ pause: null });
+  if (!go) throw new Stopped();
+}
+
+// One extension step, pausing for anything only a person can do.
+async function storeStep(op, args) {
+  for (;;) {
+    if (job.stop) throw new Stopped();
+    const answer = await extension(op, args);
+    if (!answer) return { error: "The extension stopped answering." };
+    if (answer.debug) request("/api/order/debug", { op, args, ...answer }).catch(() => {});
+    if (!answer.needs) return answer;
+    await pause(answer.needs);
+  }
+}
+
+async function runJob(label, work) {
+  if (job || busy) return;
+  job = { label, done: 0, total: 0, pause: null };
+  jobError = null;
+  render();
+  try {
+    if (!await extension("ping", {}, 1500)) throw new Error("setup");
+    await work();
+  } catch (e) {
+    if (!(e instanceof Stopped)) jobError = e.message;
+  }
+  job = null;
+  render();
+}
+
+async function openStore() {
+  progress({ label: "Opening Save-On-Foods…" });
+  const open = async () => {
+    const answer = await storeStep("open");
+    if (answer.error) throw new Error(answer.error);
+    return answer;
+  };
+  let store = await open();
+  // The site can fall back to a default store, so check once per store.
+  if (!store.signedOut && localStorage.getItem("store") === store.store) return;
+  await pause(store.signedOut
+    ? "Sign in to Save-On-Foods in its window and check it shows the right store, then continue."
+    : "Check the Save-On-Foods window: is this your account and the right store? Then continue.");
+  store = await open();
+  if (!store.signedOut) localStorage.setItem("store", store.store);
+}
+
+async function searchFor(wanted) {
+  const results = [];
+  let failures = 0;
+  for (const [i, { name, query }] of wanted.entries()) {
+    progress({ label: `Searching for ${name}`, done: i, total: wanted.length });
+    const found = await storeStep("search", { query });
+    failures = found.error ? failures + 1 : 0;
+    // Twice in a row means the page can't be read, not that an item is missing.
+    if (failures === 2 || (found.error && wanted.length === 1)) throw new Error(found.error);
+    results.push({ name, query, candidates: found.products || [] });
+  }
+  return results;
+}
+
+async function match(results) {
+  progress({ label: "Claude is choosing products…", done: 0, total: 0 });
+  state = await request("/api/order/match", { results });
+  while (state.matching) {
+    await new Promise((done) => setTimeout(done, 1000));
+    state = await request("/api/state");
+  }
+  if (state.matching_error) throw new Error(state.matching_error);
+}
+
+const findProducts = () => runJob("Starting…", async () => {
+  await openStore();
+  await match(await searchFor(state.searches));
+  const retry = state.order.lines.filter((l) => !l.choice && l.better_search)
+    .map((l) => ({ name: l.name, query: l.better_search }));
+  if (retry.length) await match(await searchFor(retry));
+  toast("Products found. Check them, then fill your cart.");
+});
+
+const wantsAdding = (l) => l.include && l.choice && (l.result || {}).status !== "added";
+
+const fillCart = () => runJob("Starting…", async () => {
+  await openStore();
+  const lines = state.order.lines.filter(wantsAdding);
+  let failures = 0;
+  for (const [i, line] of lines.entries()) {
+    progress({ label: `Adding ${line.name}`, done: i, total: lines.length });
+    const got = await storeStep("add", { query: line.query, id: line.choice, count: line.count });
+    state = await request("/api/order/result", {
+      name: line.name, status: got.error ? "failed" : got.status, message: got.error || got.message });
+    failures = got.error ? failures + 1 : 0;
+    if (failures === 3) throw new Error("Three items in a row failed, so I stopped. " + got.error);
+  }
+  state = await request("/api/order/done", {});
+  progress({ label: "Opening your cart…", done: 0, total: 0 });
+  await storeStep("cart");
+  toast("Your cart is ready to check");
+});
+
+const checkConnection = () => runJob("Starting…", async () => {
+  await openStore();
+  const [found] = await searchFor([{ name: "milk", query: "milk" }]);
+  if (!found.candidates.length) throw new Error("The search for milk found nothing.");
+  toast(`It works. Found ${plural(found.candidates.length, "product")}, such as ${found.candidates[0].name}.`);
+});
+
+function jobCard() {
+  if (job && job.pause) return h("div", { class: "note warn", role: "alert" },
+    h("p", null, job.pause.message),
+    h("div", { class: "row" },
+      h("button", { type: "button", class: "primary", "data-key": "job-go", onclick: () => job.pause.resolve(true) }, "Continue"),
+      h("button", { type: "button", onclick: () => job.pause.resolve(false) }, "Stop")));
+  if (job) return h("div", { class: "note row", role: "status" },
+    h("span", { class: "grow" }, h("span", { class: "spinner" }), job.stop ? "Stopping after this step…" : job.label,
+      job.total > 0 && ` (${job.done + 1} of ${job.total})`),
+    h("button", { type: "button", disabled: job.stop, onclick: () => progress({ stop: true }) }, "Stop"));
+  if (jobError === "setup") return h("div", { class: "note warn", role: "alert" },
+    h("strong", null, "Set up the Chrome extension first"),
+    h("ol", null,
+      h("li", null, "In Chrome, open chrome://extensions and turn on Developer mode (top right)."),
+      h("li", null, "Click “Load unpacked” and choose the extension folder inside your MealAgent folder."),
+      h("li", null, "Reload this page in Chrome, at http://127.0.0.1:8765.")));
+  if (jobError) return h("div", { class: "note bad", role: "alert" }, jobError);
+  return null;
+}
+
+const money = (n) => n.toLocaleString("en-CA", { style: "currency", currency: "CAD" });
+
+function orderLine(line) {
+  const product = line.candidates.find((c) => c.id === line.choice);
+  const edit = (body) => act("/api/order/line", { name: line.name, ...body });
+  const locked = Boolean(job) || busy;
+  const status = line.result && { added: "✓ In cart", partial: "⚠ Partly added", failed: "✗ Not added" }[line.result.status];
+  return h("li", { class: "order-line" },
+    h("label", { class: "check" },
+      h("input", { type: "checkbox", checked: line.include, disabled: locked || !line.choice,
+        "data-key": "inc-" + line.name, onchange: (e) => edit({ include: e.target.checked }) }),
+      h("b", null, line.name, h("span", { class: "muted small" }, line.quantity ? `  ${line.quantity}` : ""),
+        line.section === "untracked" && h("span", { class: "drift" }, "Not in your pantry list. Untick it if you have some."))),
+    h("div", { class: "order-pick" },
+      line.candidates.length > 0 && h("select", { "aria-label": `Product for ${line.name}`, disabled: locked,
+        "data-key": "pick-" + line.name, onchange: (e) => edit({ choice: e.target.value }) },
+        !line.choice && h("option", { value: "", selected: true, disabled: true }, "Choose a product"),
+        line.candidates.map((c) => h("option", { value: c.id, selected: c.id === line.choice },
+          `${c.name}${c.price == null ? "" : ` — ${money(c.price)}`}${c.available ? "" : " (unavailable)"}`))),
+      line.choice && h("input", { type: "number", min: 1, max: 20, value: line.count, disabled: locked,
+        "aria-label": `How many of ${line.name}`, "data-key": "count-" + line.name,
+        onchange: (e) => edit({ count: Number(e.target.value) }) })),
+    product && h("div", { class: "muted small" }, product.text),
+    !line.result && (line.note || !line.sure) && h("div", { class: "drift" }, `⚠ ${line.note || "Check this one."}`),
+    status && h("div", { class: line.result.status === "added" ? "small" : "drift" }, `${status}. ${line.result.message}`));
+}
+
+function orderCard() {
+  const { order, list, generating } = state;
+  const blocked = busy || generating || Boolean(job);
+  const start = (label, cls) => button(label, findProducts, cls, { disabled: blocked, "data-key": "order" });
+  const check = button("Test connection", checkConnection, null, { disabled: blocked, "data-key": "order-test" });
+
+  if (list.confirmed_at) return h("section", { class: "card" },
+    h("h2", null, "Order at Save-On-Foods"),
+    h("p", { class: "muted" }, "This list is already confirmed. Your next one can be ordered from here."),
+    jobCard(), h("div", { class: "row" }, check));
+
+  if (!order) return h("section", { class: "card" },
+    h("h2", null, "Order at Save-On-Foods"),
+    h("p", { class: "muted" }, "Finds each item, lets you check the choices, then fills your cart. You check out and pay yourself. Each order makes one or two small paid Claude calls."),
+    jobCard(), h("div", { class: "row" }, start("Order these groceries", "primary"), check));
+
+  const chosen = order.lines.filter((l) => l.include && l.choice);
+  const left = order.lines.filter(wantsAdding);
+  const total = chosen.reduce((sum, l) => sum + l.count * (l.candidates.find((c) => c.id === l.choice).price || 0), 0);
+  const attention = (l) => (l.result ? l.result.status !== "added" : !l.sure);
+  const lines = [...order.lines].sort((a, b) => attention(b) - attention(a));
+  const missing = order.lines.filter((l) => !l.choice);
+  return h("section", { class: "card" },
+    h("div", { class: "head" },
+      h("div", null, h("h2", null, "Order at Save-On-Foods"),
+        h("div", { class: "muted small" }, `${plural(chosen.length, "item")}, about ${money(total)} before weights, deposits, tax and fees`)),
+      h("div", { class: "row" },
+        start("Search again", null),
+        left.length > 0 && button(order.filled_at ? `Retry ${plural(left.length, "item")}` : "Fill my cart", fillCart,
+          "primary", { disabled: blocked, "data-key": "fill" }))),
+    jobCard(),
+    order.filled_at && !job && h("div", { class: "note" },
+      "Check the cart in the Save-On-Foods window, including anything that was already in it. Then choose a time and pay. " +
+      "Once you've ordered, confirm it here to restock your pantry."),
+    missing.length > 0 && !job && h("div", { class: "note warn" }, `Not found: ${missing.map((l) => l.name).join(", ")}. Add ${missing.length === 1 ? "it" : "these"} yourself.`),
+    h("ul", { class: "items" }, lines.map(orderLine)));
 }
 
 // ---- this week -------------------------------------------------------------
@@ -255,9 +483,10 @@ function shopStep() {
         h("div", { class: "muted small" }, `${plural(total, "item")}, built ${formatDate(list.generated_at)}`)),
       h("div", { class: "row" },
         !list.confirmed_at && button("Rebuild", () => act("/api/list", {}, "List rebuilt from the current pantry"), null,
-          { disabled: busy || generating, title: "Use this if the pantry changed since the list was built" }),
+          { disabled: busy || generating || Boolean(job), title: "Use this if the pantry changed since the list was built" }),
         button("Copy list", copyList),
         !list.confirmed_at && goTo("confirm", "Next: confirm order", "primary"))),
+    orderCard(),
     h("div", { class: "grid" }, sections[0], h("div", { class: "stack" }, sections.slice(1))),
     list.skipped.length > 0 && h("details", { class: "card" },
       h("summary", null, `${plural(list.skipped.length, "staple")} already on hand`),

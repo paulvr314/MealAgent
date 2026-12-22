@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "MealAgent ordering",
+  "version": "1.0",
+  "description": "Lets your local MealAgent page search Save-On-Foods and fill your cart. It never checks out.",
+  "minimum_chrome_version": "116",
+  "permissions": ["storage"],
+  "host_permissions": ["https://www.saveonfoods.com/*"],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    { "matches": ["http://127.0.0.1:8765/*"], "js": ["bridge.js"], "run_at": "document_start" },
+    { "matches": ["https://www.saveonfoods.com/*"], "js": ["store.js"], "run_at": "document_idle" }
+  ]
+}

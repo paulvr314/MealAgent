@@ -11,3 +11,7 @@ shopping_list.json
 __pycache__/
 .pytest_cache/
 *.tmp
+
+# Current online order, and what the extension saw when it got stuck
+order.json
+order_debug.json

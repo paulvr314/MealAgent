@@ -32,6 +32,7 @@ from pydantic import ValidationError
 
 import feedback
 import meal_planner
+import order
 import pantry
 import shopping_list
 from errors import MealAgentError
@@ -42,7 +43,7 @@ STATIC = {
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
 }
-MAX_BODY = 100_000
+MAX_BODY = 1_000_000  # an order posts every search result at once
 
 # Held for every state read and write, so requests can't interleave.
 # Never held during the API call: that would freeze the page.
@@ -51,6 +52,12 @@ _lock = threading.Lock()
 
 class Generation:
     """The background planner run. Fields are guarded by _lock."""
+    running = False
+    error: str | None = None
+
+
+class Matching:
+    """The background product-matching run. Fields are guarded by _lock."""
     running = False
     error: str | None = None
 
@@ -111,6 +118,10 @@ def build_state() -> dict:
         "weeks": history["weeks"],
         "generating": Generation.running,
         "generation_error": Generation.error,
+        "order": order.load_order(current_list),
+        "searches": order.searches(current_list) if current_list else [],
+        "matching": Matching.running,
+        "matching_error": Matching.error,
     }
 
 
@@ -128,23 +139,31 @@ def _text(body: dict, key: str) -> str:
 def _require_idle() -> None:
     if Generation.running:
         raise MealAgentError("A plan is being generated. Wait for it to finish.")
+    if Matching.running:
+        raise MealAgentError("Products are being matched. Wait for that to finish.")
+
+
+def _error_from(work, what: str) -> str | None:
+    """Run work(); return a message for the page if it fails."""
+    try:
+        work()
+    except MealAgentError as e:
+        if e.detail:
+            print(e.detail, file=sys.stderr)
+        return str(e)
+    except anthropic.APIConnectionError:
+        return "Couldn't reach the Claude API. Check your internet connection."
+    except anthropic.AuthenticationError:
+        return "The Claude API rejected the key. Check ANTHROPIC_API_KEY in .env."
+    except Exception as e:  # the page must hear about any failure
+        traceback.print_exc()
+        return f"{what} failed: {e}"
+    return None
 
 
 def _run_generation(force: bool) -> None:
-    error = None
-    try:
-        meal_planner.generate_plan(force=force)
-    except MealAgentError as e:
-        error = str(e)
-        if e.detail:
-            print(e.detail, file=sys.stderr)
-    except anthropic.APIConnectionError:
-        error = "Couldn't reach the Claude API. Check your internet connection."
-    except anthropic.AuthenticationError:
-        error = "The Claude API rejected the key. Check ANTHROPIC_API_KEY in .env."
-    except Exception as e:  # the page must hear about any failure
-        traceback.print_exc()
-        error = f"Plan generation failed: {e}"
+    error = _error_from(
+        lambda: meal_planner.generate_plan(force=force), "Plan generation")
     with _lock:
         Generation.running = False
         Generation.error = error
@@ -204,7 +223,65 @@ def do_pantry_remove(body: dict) -> None:
     pantry.remove_item(_text(body, "name"))
 
 
+def _open_list() -> dict:
+    """The current list, if it can still be ordered from."""
+    current = _load_current_list()
+    if current is None:
+        raise MealAgentError("There's no shopping list for the current plan. Build it first.")
+    if current.get("confirmed_at"):
+        raise MealAgentError("This order is already confirmed.")
+    return current
+
+
+def _run_matching(current: dict, results: list) -> None:
+    def work():
+        lines = order.build_lines(current, results)
+        with _lock:
+            order.save_lines(current, lines)
+    error = _error_from(work, "Product matching")
+    with _lock:
+        Matching.running = False
+        Matching.error = error
+
+
+def do_order_match(body: dict) -> None:
+    _require_idle()
+    current = _open_list()
+    results = body.get("results")
+    if not isinstance(results, list) or not results:
+        raise MealAgentError("There are no search results to match.")
+    Matching.running, Matching.error = True, None
+    threading.Thread(target=_run_matching, args=(current, results)).start()
+
+
+def do_order_line(body: dict) -> None:
+    order.edit_line(_open_list(), body)
+
+
+def do_order_result(body: dict) -> None:
+    order.record_result(_open_list(), body)
+
+
+def do_order_done(body: dict) -> None:
+    order.finish(_open_list())
+
+
+def do_order_discard(body: dict) -> None:
+    _require_idle()
+    order.discard()
+
+
+def do_order_debug(body: dict) -> None:
+    order.save_debug(body)
+
+
 ACTIONS = {
+    "/api/order/match": do_order_match,
+    "/api/order/line": do_order_line,
+    "/api/order/result": do_order_result,
+    "/api/order/done": do_order_done,
+    "/api/order/discard": do_order_discard,
+    "/api/order/debug": do_order_debug,
     "/api/plan": do_plan,
     "/api/list": do_list,
     "/api/confirm": do_confirm,
@@ -338,8 +415,8 @@ def main() -> None:
         pass
     finally:
         server.server_close()
-        if Generation.running:
-            print("Waiting for the plan being generated to finish...")
+        if Generation.running or Matching.running:
+            print("Waiting for the running Claude call to finish...")
 
 
 if __name__ == "__main__":

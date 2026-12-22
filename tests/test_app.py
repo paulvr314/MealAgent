@@ -32,6 +32,8 @@ def site(pantry_file, tmp_path, monkeypatch):
     monkeypatch.setattr(meal_planner, "BASE", tmp_path)
     monkeypatch.setattr(app.Generation, "running", False)
     monkeypatch.setattr(app.Generation, "error", None)
+    monkeypatch.setattr(app.Matching, "running", False)
+    monkeypatch.setattr(app.Matching, "error", None)
     (tmp_path / "meal_planner_prompt.md").write_text("prompt", encoding="utf-8")
 
     server = app.Server(("127.0.0.1", 0), app.Handler)
@@ -71,7 +73,7 @@ def fake_api(monkeypatch, text, gate=None):
 def wait_idle(site):
     for _ in range(200):
         state = site.call("GET", "/api/state")[1]
-        if not state["generating"]:
+        if not state["generating"] and not state["matching"]:
             return state
         time.sleep(0.02)
     raise AssertionError("generation never finished")
@@ -193,3 +195,71 @@ def test_requests_from_other_sites_are_rejected(site):
     assert site.call("POST", path, body, Content_Type="text/plain")[0] == 415
     assert "cumin" in read(site.pantry)
     assert site.call("POST", path, body, Origin=f"http://127.0.0.1:{site.port}")[0] == 200
+
+
+# ---- ordering ----
+
+BEEF = {"id": "111", "name": "Lean Ground Beef", "text": "$9.99 450 g", "price": 9.99, "available": True}
+OIL = {"id": "222", "name": "Sesame Oil", "text": "$5.99 210 ml", "price": 5.99, "available": True}
+
+
+def match_reply(**changes):
+    beef = {"line": 0, "choice": 0, "sure": True, "unit": "g", "needed_amount": 500,
+            "pack_amount": 450, "note": "", "better_search": None} | changes
+    oil = {"line": 1, "choice": 0, "sure": True, "unit": "ml", "needed_amount": None,
+           "pack_amount": 210, "note": "", "better_search": None}
+    return json.dumps({"matches": [beef, oil]})
+
+
+def start_order(site, monkeypatch, reply=None):
+    write_plan(site)
+    state = site.call("POST", "/api/list")[1]
+    assert [s["query"] for s in state["searches"]] == ["beef", "sesame oil"]
+    fake_api(monkeypatch, reply or match_reply())
+    status, state = site.call("POST", "/api/order/match", {"results": [
+        {"name": "beef", "query": "beef", "candidates": [BEEF]},
+        {"name": "sesame oil", "query": "sesame oil", "candidates": [OIL]}]})
+    assert status == 200 and state["matching"]
+    return wait_idle(site)
+
+
+def test_order_from_match_to_done(site, monkeypatch):
+    state = start_order(site, monkeypatch)
+    beef = state["order"]["lines"][0]
+    assert (beef["choice"], beef["count"], beef["include"]) == ("111", 2, True)
+
+    state = site.call("POST", "/api/order/line", {"name": "beef", "count": 1})[1]
+    assert state["order"]["lines"][0]["count"] == 1
+    site.call("POST", "/api/order/result", {"name": "beef", "status": "added", "message": "1 in the cart"})
+    state = site.call("POST", "/api/order/done")[1]
+    assert state["order"]["filled_at"]
+    assert read(site.dir / "product_map.json")["beef"]["id"] == "111"
+    # Filling a cart is not buying: the pantry waits for confirm.
+    assert state["pantry"]["sesame oil"]["status"] == "out" and state["next"] == "confirm"
+
+
+def test_failed_matching_is_reported(site, monkeypatch):
+    state = start_order(site, monkeypatch, reply="not json")
+    assert "weren't readable" in state["matching_error"] and state["order"] is None
+
+
+def test_rebuilding_the_list_drops_the_old_order(site, monkeypatch):
+    start_order(site, monkeypatch)
+    path = shopping_list.SHOPPING_LIST_FILE
+    path.write_text(json.dumps({**read(path), "generated_at": "2099-01-01T00:00:00"}), encoding="utf-8")
+    assert site.call("GET", "/api/state")[1]["order"] is None
+    assert site.call("POST", "/api/order/done")[0] == 409
+
+
+def test_confirmed_list_cannot_be_ordered(site, monkeypatch):
+    start_order(site, monkeypatch)
+    site.call("POST", "/api/confirm")
+    assert site.call("POST", "/api/order/match", {"results": [{"name": "beef"}]})[0] == 409
+
+
+@pytest.mark.parametrize("body", [
+    {"name": "beef", "count": 0}, {"name": "beef", "count": 99}, {"name": "beef", "count": True},
+    {"name": "beef", "choice": "999"}, {"name": "tofu", "count": 1}])
+def test_bad_order_edits_are_rejected(site, monkeypatch, body):
+    start_order(site, monkeypatch)
+    assert site.call("POST", "/api/order/line", body)[0] == 409
