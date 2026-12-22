@@ -62,7 +62,7 @@ Leave both windows open and visible while it works. It pauses for you if the sto
 sign-in, a time slot or a check that you're human. It never opens checkout. Products that were
 added are remembered in `product_map.json` and reused next time.
 
-If it can't read the store's page, it saves what it saw to `order_debug.json`. After changing
+What it last read from the store's page is saved to `order_debug.json`, for fixing problems. After changing
 or updating the extension, click its reload button in `chrome://extensions`, then reload both
 pages.
 

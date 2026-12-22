@@ -196,15 +196,21 @@ async function openStore() {
   if (!store.signedOut) localStorage.setItem("store", store.store);
 }
 
-async function searchFor(wanted) {
+async function searchFor(wanted, firstPass = true) {
   const results = [];
-  let failures = 0;
+  let failures = 0, offTopic = 0;
   for (const [i, { name, query }] of wanted.entries()) {
     progress({ label: `Searching for ${name}`, done: i, total: wanted.length });
     const found = await storeStep("search", { query });
     failures = found.error ? failures + 1 : 0;
     // Twice in a row means the page can't be read, not that an item is missing.
     if (failures === 2 || (found.error && wanted.length === 1)) throw new Error(found.error);
+    // Several searches with nothing on topic means the wrong part of the page is
+    // being read. Stop before paying Claude to look at it.
+    offTopic = found.ok && !found.relevant && !found.nothing ? offTopic + 1 : 0;
+    if (offTopic === (firstPass ? Math.min(3, wanted.length) : Infinity)) throw new Error(
+      "The searches only turned up unrelated products, such as promotions, so I stopped. " +
+      "What the page showed is saved in order_debug.json.");
     results.push({ name, query, candidates: found.products || [] });
   }
   return results;
@@ -225,7 +231,7 @@ const findProducts = () => runJob("Starting…", async () => {
   await match(await searchFor(state.searches));
   const retry = state.order.lines.filter((l) => !l.choice && l.better_search)
     .map((l) => ({ name: l.name, query: l.better_search }));
-  if (retry.length) await match(await searchFor(retry));
+  if (retry.length) await match(await searchFor(retry, false));
   toast("Products found. Check them, then fill your cart.");
 });
 

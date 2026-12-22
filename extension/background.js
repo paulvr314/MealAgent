@@ -134,7 +134,11 @@ const ops = {
     const tab = await storeTab();
     if (!tab) return { error: "The store window was closed. Start again." };
     const shown = await showResults(tab.id, query);
-    return shown.ok ? ask(tab.id, "add", { id, count }) : shown;
+    if (!shown.ok) return shown;
+    const answer = await ask(tab.id, "add", { id, count });
+    // You may switch store, pickup or delivery now, which changes the address.
+    if (answer.needs) await chrome.storage.session.remove("template");
+    return answer;
   },
 
   async cart() {

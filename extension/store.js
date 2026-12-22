@@ -30,25 +30,90 @@
     }
   }
 
-  const linkId = (a) => (a.pathname.match(ID) || [])[1];
-  const idsIn = (el) => new Set([...el.querySelectorAll('a[href*="-id-"]')].map(linkId).filter(Boolean));
+  // A product shows up as a link ending in -id-<code> or a picture named <code>.
+  const PRODUCT = 'a[href*="/product/"], img[src*="/detail/"], img[data-src*="/detail/"]';
+  const productId = (el) => el.tagName === "A"
+    ? (el.pathname.match(ID) || [])[1]
+    : ((el.getAttribute("src") || el.dataset.src || "").match(/\/detail\/(\d{8,14})\b/) || [])[1];
+  const idsIn = (el) => new Set([...el.querySelectorAll(PRODUCT)].map(productId).filter(Boolean));
+  const isEdge = (el) => !el || el === document.body || el.tagName === "MAIN";
 
   // Products on the page: id -> the element holding that product and no other.
   function cards() {
     const found = new Map();
-    for (const a of all('a[href*="/product/"]')) {
-      const id = linkId(a);
-      if (!id || found.has(id)) continue;
-      let card = a;
-      while (card.parentElement && card.parentElement !== document.body &&
-             card.parentElement.tagName !== "MAIN" && idsIn(card.parentElement).size === 1) {
-        card = card.parentElement;
-        // The smallest box with a price and a button is the product tile.
-        if (PRICE.test(card.innerText) && buttons(card).length) break;
+    for (const el of document.querySelectorAll(PRODUCT)) {
+      const id = productId(el);
+      if (!id || found.has(id) || !(visible(el) || visible(el.parentElement))) continue;
+      let tile = null;
+      for (let box = el; !isEdge(box) && idsIn(box).size <= 1; box = box.parentElement) {
+        if (!PRICE.test(box.innerText)) continue;
+        // Prefer the box with the cart controls. Every card also has an "Add to
+        // List" button, which can sit in a smaller box without them.
+        if (addButton(box) || plusButton(box)) { tile = box; break; }
+        if (!tile && buttons(box).length) tile = box;
       }
-      if (PRICE.test(card.innerText)) found.set(id, card);
+      if (tile) found.set(id, tile);
     }
     return found;
+  }
+
+  // ---- telling search results from promotions ----
+
+  // Sideways-scrolling strips are promotions; results are a grid or a list.
+  function inCarousel(list) {
+    for (let el = list, i = 0; !isEdge(el) && i < 5; el = el.parentElement, i++) {
+      const marks = [el.className, el.id, el.dataset.testid, el.getAttribute("aria-label"),
+                     el.getAttribute("aria-roledescription")].join(" ");
+      if (/carousel|swiper|slick|slider|sponsor/i.test(marks)) return true;
+      if (el.scrollWidth > el.clientWidth * 1.2 && /auto|scroll|hidden/.test(getComputedStyle(el).overflowX)) return true;
+    }
+    return false;
+  }
+
+  const stem = (word) => word.replace(/(oes|ies|es|s)$/, "");
+  const words = (text) => (text.toLowerCase().match(/[a-z]{3,}/g) || []).map(stem);
+
+  // Cards grouped by the list they sit in, with how well each list fits the search.
+  function groups(query) {
+    const wanted = new Set(words(query));
+    const byList = new Map();
+    for (const [id, card] of cards()) {
+      let list = card.parentElement;
+      while (!isEdge(list) && idsIn(list).size < 2) list = list.parentElement;
+      if (!byList.has(list)) byList.set(list, []);
+      byList.get(list).push([id, card]);
+    }
+    return [...byList].map(([list, items]) => {
+      const hits = items.filter(([, card]) => words(card.innerText).some((w) => wanted.has(w))).length;
+      return { items, share: hits / items.length, promo: inCarousel(list) };
+    });
+  }
+
+  // Wait for a list that fits the search. The banner loads before the results,
+  // so "some products appeared" proves nothing.
+  async function findResults(query) {
+    const start = Date.now();
+    let last = "";
+    for (;;) {
+      if (humanNeeded()) return null;
+      const all = groups(query);
+      const good = all.filter((g) => g.share >= 0.5 && !g.promo);
+      const seen = good.map((g) => g.items.length).join();
+      if (good.length && seen === last) return { good, all };
+      last = seen;
+
+      const waited = Date.now() - start;
+      const none = /no (results|products|items)|\b0 results|couldn.t find/i.test(document.body.innerText);
+      if (waited > 15000 || (none && waited > 6000)) {
+        // Settle for a list only partly on topic, best first; never a promotion
+        // that has nothing to do with the search.
+        const rest = all.filter((g) => g.share > 0 || !g.promo).sort((a, b) => a.promo - b.promo || b.share - a.share);
+        return { good: rest, all, none };
+      }
+      // Results may only render once scrolled to.
+      if (waited > 3000) window.scrollBy(0, window.innerHeight * 0.7);
+      await sleep(700);
+    }
   }
 
   function currentPrice(text) {
@@ -63,12 +128,14 @@
   }
 
   function describeCard(id, card) {
-    const text = squash(card.innerText);
-    const names = [...card.querySelectorAll("a")].filter((a) => linkId(a) === id)
-      .map((a) => squash(a.innerText) || squash(a.getAttribute("aria-label")));
+    const text = squash(card.innerText).replace(/\s*add to (list|cart)\b/gi, "");
+    const link = [...card.querySelectorAll("a")].find((a) => productId(a) === id);
     const image = card.querySelector("img[alt]");
-    const name = names.sort((a, b) => b.length - a.length)[0] || (image && image.alt) || text.slice(0, 80);
-    return { id, name, text: text.slice(0, 300), price: currentPrice(text),
+    const name = (link && (squash(link.getAttribute("aria-label")) || squash(link.innerText))) ||
+      squash(image && image.alt) || text;
+    // Save-On's link labels read "Name, $8.99".
+    const short = name.split(/,?\s*\$\s?\d/)[0].slice(0, 150) || text.slice(0, 80);
+    return { id, name: short, text: text.slice(0, 300), price: currentPrice(text),
              available: !/out of stock|unavailable|sold out/i.test(text) };
   }
 
@@ -116,7 +183,9 @@
   // which can show your name.
   function describe() {
     const links = all('a[href*="product"]').slice(0, 2);
-    const tiles = [...cards().values()].slice(0, 2);
+    // One tile from each list, so both results and promotions are shown.
+    const lists = groups(new URLSearchParams(location.search).get("q") || "");
+    const tiles = lists.map((g) => g.items[0][1]).slice(0, 4);
     const samples = tiles.length ? tiles
       : links.map((a) => a.closest("li, article") || a.parentElement.parentElement || a);
     return {
@@ -125,7 +194,10 @@
       dialog: dialogText(),
       inputs: all("input").slice(0, 8).map((i) =>
         ({ type: i.type, name: i.name, placeholder: i.placeholder, label: i.getAttribute("aria-label") })),
-      products: cards().size,
+      lists: lists.map((g) => ({ products: g.items.length, share: g.share, promo: g.promo,
+        first: squash(g.items[0][1].innerText).slice(0, 80), buttons: buttons(g.items[0][1]).map(label) })),
+      // Links that might be results in a form cards() doesn't recognise.
+      otherLinks: all("main a").filter((a) => !productId(a)).slice(0, 15).map((a) => a.getAttribute("href")),
       samples: samples.map((el) => el.outerHTML.slice(0, 6000)),
     };
   }
@@ -175,33 +247,40 @@
       return { ok: true };
     },
 
-    async read() {
-      let last = -1;
-      // Ready when tiles exist and the number has stopped changing.
-      const settled = await until(() => {
-        const n = cards().size;
-        const done = n > 0 && n === last;
-        last = n;
-        return done || humanNeeded() ||
-          (n === 0 && /no (results|products|items)|0 results|couldn.t find/i.test(document.body.innerText));
-      }, 15000, 700);
-      const human = humanNeeded();
-      if (human) return { needs: human };
-      if (!settled) return stuck("Couldn't read any products on the results page.");
-      return { ok: true, products: [...cards()].slice(0, 10).map(([id, card]) => describeCard(id, card)) };
+    // `relevant` is false if nothing on the page fits the search words.
+    async read({ query }) {
+      const found = await findResults(query);
+      window.scrollTo(0, 0);
+      if (!found) return { needs: humanNeeded() || "Check the Save-On-Foods window, then continue." };
+      if (!found.all.length && !found.none) return stuck("Couldn't read any products on the results page.");
+      const items = found.good.flatMap((g) => g.items).slice(0, 10);
+      return { ok: true, relevant: found.good.some((g) => g.share > 0), nothing: Boolean(found.none),
+               products: items.map(([id, card]) => describeCard(id, card)), debug: describe() };
     },
 
     // Bring the cart up to `count` of a product. Safe to repeat: it reads the
     // current number first, and clicks Add at most once per call.
     async add({ id, count }) {
       const card = () => cards().get(id);
-      if (!await until(card, 15000)) {
+      const start = Date.now();
+      const appear = () => {
+        const found = card();
+        // Long lists may only render as they're scrolled.
+        if (!found && Date.now() - start > 3000) window.scrollBy(0, window.innerHeight * 0.7);
+        return found;
+      };
+      if (!await until(appear, 20000, 500)) {
         const human = humanNeeded();
         return human ? { needs: human } : stuck("This product wasn't on the results page.");
       }
       await until(() => inCart(card()), 5000);
       let now = inCart(card());
-      if (!now) return stuck("Couldn't find this product's Add button.");
+      if (!now) {
+        return buttons(card()).some((b) => /add to list/i.test(label(b)))
+          ? { needs: "Save-On-Foods only offers “Add to List” here, not “Add to Cart”. In its window, choose pickup or delivery (and a time if it asks), then continue.",
+              debug: describe() }
+          : stuck("Couldn't find this product's Add button.");
+      }
       if (now.n >= count) return { ok: true, status: "added", message: `${now.text} already in the cart` };
 
       if (now.n === 0) {
