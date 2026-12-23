@@ -100,8 +100,8 @@ def test_untrusted_search_results_are_cleaned(pantry_file):
 
 def test_second_search_merges_into_the_order(pantry_file):
     two = {**LIST, "fresh": [{"name": n, "quantity": "1"} for n in ("a", "b")]}
-    order.save_lines(two, [dict(name=n, choice=None) for n in ("a", "b")])
-    order.save_lines(two, [dict(name="b", choice="9")])
+    order.save_lines(two, [dict(name=n, choice=None, candidates=[]) for n in ("a", "b")])
+    order.save_lines(two, [dict(name="b", choice="9", candidates=[])])
     assert [l["choice"] for l in read(order.ORDER_FILE)["lines"]] == [None, "9"]
 
 
@@ -152,10 +152,10 @@ def test_orders_from_before_tracking_are_understood(pantry_file):
 
 
 def test_a_new_search_starts_a_new_order(pantry_file):
-    order.save_lines(LIST, [dict(name="Black Beans", choice=None)])
+    order.save_lines(LIST, [dict(name="Black Beans", choice=None, candidates=[])])
     order.record_cleared(LIST, {"removed": ["Old soup"]})
     order.finish(LIST)
-    order.save_lines(LIST, [dict(name="Black Beans", choice=None)])
+    order.save_lines(LIST, [dict(name="Black Beans", choice=None, candidates=[])])
     saved = read(order.ORDER_FILE)
     assert saved["cleared_at"] is None and saved["filled_at"] is None
 
@@ -165,3 +165,54 @@ def test_page_and_extension_versions_match():
     root = Path(order.__file__).parent
     version = json.loads((root / "extension/manifest.json").read_text(encoding="utf-8"))["version"]
     assert f'EXTENSION_VERSION = "{version}"' in (root / "ui/app.js").read_text(encoding="utf-8")
+
+
+# ---- sold by weight ----
+
+def bulk(id="406", name="Cashews - Roasted, Bulk, 100 Gram", price="$2.69/100g"):
+    return {"id": id, "name": name, "text": f"{name}, {price} Plain. was $4.69/100g", "price": None, "available": True}
+
+
+@pytest.mark.parametrize("text, answer", [
+    ("Cashews - Roasted, Bulk, 100 Gram, $2.69/100g Plain roasted", True),
+    ("Beans - Green, 1 Pound, $3.99/lb", True), ("Salmon, $29.90 / kg", True),
+    ("Ground Beef, Fresh, 454 Gram, $9.00 Regular $9.00 $1.98/100g", False),
+    ("Potatoes - Russet Potatoes Bulk, 320 Gram, $2.11 avg/ea Sold in Singles", False),
+    ("No price", False),
+])
+def test_sold_by_weight(text, answer):
+    assert order.sold_by_weight({"text": text}) is answer
+
+
+@pytest.mark.parametrize("product, answer, grams", [
+    (bulk(), dict(needed_amount=500, pack_amount=100), 500),
+    (bulk(), dict(needed_amount=2500, pack_amount=100), 2500),    # more than 20 packs
+    (bulk(name="Beans - Green, 1 Pound", price="$3.99/lb"), dict(needed_amount=300, pack_amount=454), 300),
+    (bulk(name="Peppers, 200 Gram", price="$4.99/lb"), dict(needed_amount=3, pack_amount=None, unit="each"), 600),
+    (bulk(name="Peppers", price="$4.99/lb"), dict(needed_amount=3, pack_amount=None, unit="each"), None),
+])
+def test_weight_is_ordered_in_grams(pantry_file, product, answer, grams):
+    line = build([product], client(**answer))
+    assert line["grams"] == grams and order.line_todo(line)[0]["grams"] == grams
+    assert line["sure"] is (answer.get("unit") != "each")
+
+
+def test_editing_grams(pantry_file):
+    order.save_lines(LIST, [build([bulk(), product("2")], client(needed_amount=500, pack_amount=100))])
+    todo = lambda: order.view(LIST)["lines"][0]["todo"]
+    order.record_result(LIST, {"name": "Black Beans", "status": "partial"})
+    assert todo() == [{"id": "406", "count": 5, "grams": 500}]    # still to do
+    order.record_result(LIST, {"name": "Black Beans", "status": "added"})
+    assert todo() == []
+    order.edit_line(LIST, {"name": "Black Beans", "grams": 750})
+    assert [s["grams"] for s in todo()] == [750]
+    for bad in (0, 10_001, 1.5, "5", True):
+        with pytest.raises(MealAgentError):
+            order.edit_line(LIST, {"name": "Black Beans", "grams": bad})
+
+
+def test_orders_saved_as_packs_get_grams(pantry_file):
+    old = build([bulk()], client(needed_amount=500, pack_amount=100))
+    del old["grams"]
+    order.save_lines(LIST, [old])
+    assert order.view(LIST)["lines"][0]["todo"][0]["grams"] == 500

@@ -177,7 +177,18 @@ const ops = {
     }
     const shown = await showResults(tab.id, query);
     if (!shown.ok) return shown;
-    const answer = await ask(tab.id, "set", { id, count, grams });
+    let answer = await ask(tab.id, "set", { id, count, grams });
+    if (answer.typed) {
+      // The box shows what we typed whether or not the store took it, so load
+      // the page again and read what it really has.
+      const again = await showResults(tab.id, query);
+      if (!again.ok) return again;
+      const typed = answer;
+      answer = await ask(tab.id, "set", { id, count, grams });
+      if (answer.typed && answer.status === "added") {
+        answer = { ...typed, status: "partial", message: "The store didn't keep the amount. Set it there yourself." };
+      }
+    }
     // You may switch store, pickup or delivery now, which changes the address.
     if (answer.needs) await chrome.storage.session.remove("template");
     return answer;

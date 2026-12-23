@@ -124,7 +124,7 @@ async function generate() {
 let job = null, jobError = null;
 // Must match extension/manifest.json. Chrome keeps running the old extension
 // until it's reloaded, and an old one ignores steps it doesn't know.
-const EXTENSION_VERSION = "1.4";
+const EXTENSION_VERSION = "1.5";
 
 const pending = new Map();
 
@@ -160,7 +160,8 @@ async function pause(message) {
 async function storeStep(op, args) {
   for (;;) {
     if (job.stop) throw new Stopped();
-    const answer = await extension(op, args);
+    // Clicking a heavy bulk item up 50 g at a time takes a while.
+    const answer = await extension(op, args, op === "set" ? 400000 : 120000);
     if (!answer) return { error: "The extension didn't answer. Reload it in chrome://extensions, then reload this page." };
     if (answer.debug) request("/api/order/debug", { op, args, ...answer }).catch(() => {});
     if (!answer.needs) return answer;
@@ -346,7 +347,11 @@ function orderLine(line) {
         !line.choice && h("option", { value: "", selected: true, disabled: true }, "Choose a product"),
         line.candidates.map((c) => h("option", { value: c.id, selected: c.id === line.choice },
           `${c.name}${c.price == null ? "" : ` — ${money(c.price)}`}${c.available ? "" : " (unavailable)"}`))),
-      line.choice && h("input", { type: "number", min: 1, max: 20, value: line.count, disabled: locked,
+      line.choice && line.by_weight && h("label", { class: "row" },
+        h("input", { type: "number", min: 1, max: 10000, value: line.grams ?? "", disabled: locked,
+          "aria-label": `Grams of ${line.name}`, "data-key": "grams-" + line.name,
+          onchange: (e) => edit({ grams: Number(e.target.value) }) }), "g"),
+      line.choice && !line.by_weight && h("input", { type: "number", min: 1, max: 20, value: line.count, disabled: locked,
         "aria-label": `How many of ${line.name}`, "data-key": "count-" + line.name,
         onchange: (e) => edit({ count: Number(e.target.value) }) })),
     product && h("div", { class: "muted small" }, product.text),

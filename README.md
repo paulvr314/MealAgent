@@ -57,6 +57,7 @@ Each week, on the **Shop** step:
 2. Check the choices. Swap products, change counts or untick items.
 3. **Fill my cart** first removes everything already on your Save-On list, then adds this
    order and opens your cart. The removed items are named on the page.
+   Bulk items are ordered in grams, to the nearest amount the store allows.
 4. To change something, edit the order and click **Update my cart**. It adds, removes and
    changes amounts only for the lines you edited. **Empty and refill** starts over.
 5. Check the cart in the Save-On window, choose a time and pay.

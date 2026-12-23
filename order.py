@@ -47,6 +47,9 @@ MAX_CANDIDATES = 10
 MAX_COUNT = 20
 # Buying more packs than this is more likely a misread size than a real need.
 SUSPICIOUS_COUNT = 6
+# The same two limits for products sold by weight.
+MAX_GRAMS = 10_000
+SUSPICIOUS_GRAMS = 3_000
 RESULT_STATUSES = ("added", "partial", "failed", "removed")
 
 
@@ -114,6 +117,8 @@ def load_order(shopping_list: dict | None) -> dict | None:
         return None
     for line in order["lines"]:
         line.setdefault("placed", _placed_before_tracking(line))
+        if "grams" not in line and _by_weight(line):
+            line["grams"] = _packs_in_grams(line, line["count"])
     return order
 
 
@@ -139,18 +144,55 @@ def product_grams(name: str) -> float | None:
     return round(float(amount) * per)
 
 
+_FIRST_PRICE_RE = re.compile(r"\$\s?\d+(?:\.\d\d)?(\s*(?:/|per)\s*(?:lb|kg|100\s?g)\b)?", re.I)
+
+
+def sold_by_weight(product: dict) -> bool:
+    """Is the main price per weight ("$2.69/100g"), so you pick the amount?
+
+    Packs also show a price per 100 g, but after the price of the pack.
+    """
+    price = _FIRST_PRICE_RE.search(product.get("text", ""))
+    return bool(price and price[1])
+
+
+def _chosen(line: dict) -> dict | None:
+    return next((c for c in line["candidates"] if c["id"] == line["choice"]), None)
+
+
+def _by_weight(line: dict) -> bool:
+    product = _chosen(line)
+    return bool(product and sold_by_weight(product))
+
+
+def _packs_in_grams(line: dict, packs: float) -> int | None:
+    size = product_grams(_chosen(line)["name"])
+    return min(round(size * packs), MAX_GRAMS) if size else None
+
+
+def _wanted(line: dict) -> dict:
+    """What the store's list should hold for a line that has a product."""
+    if _by_weight(line):
+        return {"id": line["choice"], "grams": line.get("grams")}
+    return {"id": line["choice"], "count": line["count"]}
+
+
 def line_todo(line: dict) -> list[dict]:
     """The steps that bring the store's list in line with this line."""
     placed, choice = line["placed"], line["choice"] if line["include"] else None
     steps = []
     if placed and placed["id"] != choice:
         steps.append({"id": placed["id"], "count": 0, "grams": None})
-    if choice and placed != {"id": choice, "count": line["count"]}:
-        name = next(c["name"] for c in line["candidates"] if c["id"] == choice)
-        grams = product_grams(name)
-        steps.append({"id": choice, "count": line["count"],
-                      # For products the store sells by the gram.
-                      "grams": round(grams * line["count"]) if grams else None})
+    if choice and placed != _wanted(line):
+        size, count = product_grams(_chosen(line)["name"]), line["count"]
+        if _by_weight(line):
+            grams = line.get("grams")
+            # In case the store counts it in packs after all.
+            count = pack_count(grams, size) or 1
+        else:
+            # In case the store counts it by weight after all.
+            grams = size * count if size else None
+        steps.append({"id": choice, "count": count, "grams": grams})
     return steps
 
 
@@ -160,6 +202,7 @@ def view(shopping_list: dict | None) -> dict | None:
     if order:
         for line in order["lines"]:
             line["todo"] = line_todo(line)
+            line["by_weight"] = _by_weight(line)
     return order
 
 
@@ -267,12 +310,26 @@ def _apply(line: dict, match: Match | None, past_id: str | None) -> None:
         choice = candidates[0]  # narrowed to last time's product
 
     count = pack_count(match.needed_amount, match.pack_amount) if match else None
+    # What to buy if the product is sold by weight: the amount itself, not packs.
+    grams = None
+    if match and match.needed_amount and match.needed_amount > 0 and match.unit != "each":
+        grams = min(round(match.needed_amount), MAX_GRAMS)
     notes = [match.note.strip()] if match and match.note.strip() else []
     sure = bool(match and match.sure and choice and choice["available"])
     if not candidates:
         choice, sure, notes = None, False, ["The store's search found nothing."]
     elif choice is None:
         notes = notes or ["Nothing found looks right."]
+    elif sold_by_weight(choice):
+        if not grams:
+            packs = match.needed_amount if match and match.unit == "each" else None
+            size = product_grams(choice["name"])
+            grams = min(round(size * (packs or 1)), MAX_GRAMS) if size else None
+            sure = sure and not line["quantity"]
+            notes.append("Sold by weight, so check the grams.")
+        elif grams > SUSPICIOUS_GRAMS:
+            sure = False
+            notes.append("That's a lot. Check the grams.")
     elif count is None and line["quantity"]:
         sure = False
         notes.append("Pack size unknown, so check how many.")
@@ -283,6 +340,7 @@ def _apply(line: dict, match: Match | None, past_id: str | None) -> None:
     line.update(
         choice=choice["id"] if choice else None,
         count=min(count or 1, MAX_COUNT),
+        grams=grams,
         sure=sure,
         note=" ".join(notes),
         include=choice is not None,
@@ -350,11 +408,18 @@ def edit_line(shopping_list: dict | None, body: dict) -> None:
             # The count was worked out for the other product's pack size.
             line.update(choice=body["choice"], include=True, sure=False,
                         note="Product changed, so check how many.", result=None)
+            if _by_weight(line) and not line.get("grams"):
+                line["grams"] = _packs_in_grams(line, 1)
     if "count" in body:
         count = body["count"]
         if type(count) is not int or not 1 <= count <= MAX_COUNT:
             raise MealAgentError(f"The count must be from 1 to {MAX_COUNT}.")
         line.update(count=count, sure=True, note="", result=None)
+    if "grams" in body:
+        grams = body["grams"]
+        if type(grams) is not int or not 1 <= grams <= MAX_GRAMS:
+            raise MealAgentError(f"The weight must be from 1 to {MAX_GRAMS} grams.")
+        line.update(grams=grams, sure=True, note="", result=None)
     if "include" in body:
         line.update(include=body["include"] is True and line["choice"] is not None,
                     result=None)
@@ -376,13 +441,13 @@ def record_result(shopping_list: dict | None, body: dict) -> None:
     if body["status"] == "removed":
         line["placed"] = None
     elif body["status"] != "failed":
-        # A partial amount never equals the count, so it stays in `todo`.
-        line["placed"] = {"id": line["choice"],
-                          "count": line["count"] if body["status"] == "added" else None}
+        # A partial amount never equals what's wanted, so it stays in `todo`.
+        line["placed"] = (_wanted(line) if body["status"] == "added"
+                          else {"id": line["choice"], "count": None})
     write_json(ORDER_FILE, order)
     if body["status"] == "added":
         known = _read(PRODUCT_MAP_FILE, {})
-        product = next(c for c in line["candidates"] if c["id"] == line["choice"])
+        product = _chosen(line)
         known[pantry.normalize(line["name"])] = {
             "id": product["id"], "product": product["name"], "query": line["query"]}
         write_json(PRODUCT_MAP_FILE, dict(sorted(known.items())))

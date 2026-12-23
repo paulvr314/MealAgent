@@ -160,17 +160,31 @@
   const addButton = (card) =>
     cartButton(card) || buttons(card).find((b) => /^add\b/i.test(label(b)) && !/favou?rite|note|one|another|more/i.test(label(b).slice(0, 20)));
 
-  const plusButton = (root) =>
-    buttons(root).find((b) => /^(increase|increment|add (one|another|more))\b|increase quantity|^\+$|^plus$/i.test(label(b)));
-
-  const NUMBER = 'input[type=number], [role=spinbutton], input[aria-label*="quantity" i]';
-
-  const minusButton = (root) =>
-    buttons(root).find((b) => /^(decrease|decrement|minus)\b|decrease quantity|^[-\u2212\u2013]$/i.test(label(b)));
-
   // The names a developer gives an element, which is all an icon may have.
   const ownNames = (el) => [el.getAttribute("class"), el.id, el.dataset.testid, el.getAttribute("title"),
     el.getAttribute("href"), el.getAttribute("xlink:href"), el.getAttribute("src")].join(" ");
+
+  // A + or - control: by its label, or by the icon in it (Save-On's icons are
+  // called things like #Plusa, and its controls aren't always real buttons).
+  // Icons only count right around the amount box, and never inside a link.
+  const stepper = (labelled, named) => (root) => {
+    const button = buttons(root).find((b) => labelled.test(label(b)));
+    if (button) return button;
+    const field = root.querySelector(NUMBER);
+    for (let el = field && field.parentElement, i = 0; el && root.contains(el) && el !== root && i < 5; el = el.parentElement, i++) {
+      const found = all("button, [role=button], [aria-label], [data-testid], svg", el).find((c) =>
+        !c.closest("a[href]") && !c.querySelector("input") && !CHECKOUT.test(label(c)) && !/favou?rite/i.test(label(c) + ownNames(c)) &&
+        (labelled.test(label(c)) || [c, ...c.querySelectorAll("*")].some((part) => named.test(ownNames(part)))));
+      if (found) return found;
+    }
+    return undefined;
+  };
+  const plusButton = stepper(/^(increase|increment|add (one|another|more))\b|increase quantity|^\+$|^plus$/i, /increase|increment|\bplus/i);
+
+  const NUMBER = 'input[type=number], [role=spinbutton], input[aria-label*="quantity" i]';
+
+  const minusButton = stepper(/^(decrease|decrement|minus)\b|decrease quantity|^[-\u2212\u2013]$/i, /decrease|decrement|\bminus/i);
+
   const TRASH = /trash|garbage|remove|delete|[-_ ]bin\b/i;
 
   const hasTrash = (el) => [el, ...el.querySelectorAll("*")].some((part) => TRASH.test(ownNames(part)));
@@ -270,7 +284,7 @@
         const minus = minusButton(root());
         const before = added(id)?.n;
         if (!minus || minus.disabled) return;
-        minus.click();
+        press(minus);
         await agree();
         if (!await until(() => !onList(id) || added(id)?.n !== before, 5000) || !onList(id)) return;
       }
@@ -279,7 +293,7 @@
     if (few) await countDown();
     const field = onList(id) && root().querySelector(NUMBER);
     if (field) {
-      typeInto(field, 0);
+      await typeInto(field, 0);
       await agree();
       if (await gone(5000) && (await sleep(800), !onList(id))) return true;
     }
@@ -310,15 +324,29 @@
     return card && addButton(card) ? { n: 0, text: "0", root: card, field: null } : null;
   }
 
-  // Type an amount, for when the + button is missing or does nothing. Save-On's
-  // box says to "enter the quantity desired and press Enter".
-  function typeInto(field, value) {
+  // The unit an amount is in, if it's a weight. Save-On shows a "g" beside the box.
+  function unitOf(now) {
+    const inText = now.text.match(/\d\s*(kg|g|lb)s?\b/i);
+    if (inText) return inText[1].toLowerCase();
+    for (let el = now.field && now.field.parentElement, i = 0; el && i < 4 && !isEdge(el); el = el.parentElement, i++) {
+      const beside = el.innerText.replace(/[\d.+\s\u2212\u2013-]/g, "");
+      if (beside) return (beside.match(/^(kg|g|lb)s?$/i) || [])[1]?.toLowerCase() || null;
+    }
+    return null;
+  }
+
+  // Type an amount, for when there's no + button or it does nothing. Save-On's
+  // box says to "enter the quantity desired and press Enter". The page needs a
+  // moment to take in the number, or Enter confirms the old one.
+  async function typeInto(field, value) {
     field.focus();
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(field, String(value));
     field.dispatchEvent(new Event("input", { bubbles: true }));
     field.dispatchEvent(new Event("change", { bubbles: true }));
+    await sleep(200);
     const key = { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true };
     for (const type of ["keydown", "keypress", "keyup"]) field.dispatchEvent(new KeyboardEvent(type, key));
+    await sleep(300);
     field.blur();
   }
 
@@ -462,8 +490,9 @@
     },
 
     // Make the cart (or list) hold exactly `count` of a product; 0 removes it.
-    // Safe to repeat: it reads the current amount first, and clicks Add at most
-    // once per call. `grams` is used if the store counts this product by weight.
+    // Safe to repeat: it reads the current amount first, and clicks Add only if
+    // there's none. `grams` is used if the store counts this product by weight.
+    // `typed` in the answer means the amount shown may only be what we typed.
     async set({ id, count, grams }) {
       const start = Date.now();
       const appear = () => {
@@ -490,47 +519,101 @@
           : stuck(`Couldn't remove this from your ${place}. Remove it there yourself.`);
       }
 
-      let step = 0;
-      if (now.n === 0) {
+      let step = null;          // how much one click of + changes the amount
+      let least = 0;            // the amount one click of Add gives
+      const addOne = async () => {
         const button = addButton(now.root);
         if (!button || button.disabled) return stuck("The Add button is missing or disabled.");
         button.scrollIntoView({ block: "center" });
         await sleep(300);
         button.click();
-        now = await until(() => added(id)?.n > 0 && added(id), 10000);
-        if (!now) return stuck(`Clicked Add, but the store didn't show it in your ${place}. Check there before retrying.`);
-        step = now.n;
+        const got = await until(() => added(id)?.n > 0 && added(id), 10000);
+        if (!got) return stuck(`Clicked Add, but the store didn't show it in your ${place}. Check there before retrying.`);
+        now = got;
+        least = now.n;
+        return null;
+      };
+      if (now.n === 0) {
+        const problem = await addOne();
+        if (problem) return problem;
       }
 
-      // "50" straight after adding something priced per pound means 50 g.
-      const byGram = now.n >= 10 && now.n !== count && card() && pricedByWeight(card());
-      if (byGram && !grams || !Number.isInteger(now.n) || /\d\s*(kg|g|lb)\b/i.test(now.text)) {
+      // Without a unit, a big number for something priced by weight means grams.
+      const unit = unitOf(now) || (now.n >= 10 && now.n !== count && card() && pricedByWeight(card()) ? "g" : null);
+      if (unit ? !grams : !Number.isInteger(now.n)) {
         return done("partial", `The store shows ${now.text} in your ${place}. This is sold by weight, so set the amount yourself.`);
       }
-      if (byGram) step = step || Number(now.field?.step) || 50;
-      const target = byGram ? Math.max(step, Math.round(grams / step) * step) : count;
+      const inGrams = { g: 1, kg: 1000, lb: 453.6 }[unit];
+      const tidy = (n) => Math.round(n * 1000) / 1000;
+      const target = unit ? tidy(grams / inGrams) : count;
+      if (!unit) step = 1;
 
-      // A few clicks for small changes, typing for the rest.
-      while (now.n !== target && !byGram && Math.abs(target - now.n) <= 5) {
-        const before = now.n;
-        const button = target > before ? plusButton(now.root) : minusButton(now.root);
-        if (!button || button.disabled) break;
-        button.click();
-        const next = await until(() => { const a = added(id); return a && a.n > 0 && a.n !== before && a; }, 6000);
-        if (!next) break;
-        now = next;
-        await sleep(400);
+      // Would one more click get closer? A tie goes to having enough.
+      const clickHelps = () => {
+        const gap = tidy(target - now.n), size = step || tidy(50 / inGrams);
+        const after = tidy(now.n + Math.sign(gap) * size);
+        if (!gap || after <= 0 || after < least) return false;   // that would remove it
+        const newGap = Math.abs(tidy(target - after));
+        return newGap < Math.abs(gap) || (newGap === Math.abs(gap) && gap > 0);
+      };
+
+      // Click + or - until it's there, reading the amount after every click.
+      const deadline = Date.now() + 150000;
+      let misses = 0, clicked = true;
+      while (clicked && misses < 2) {
+        clicked = false;
+        while (clickHelps() && misses < 2 && Date.now() < deadline) {
+          const find = target > now.n ? plusButton : minusButton;
+          let button = find(now.root);
+          if (!button && now.field) {
+            // Some steppers only show their buttons while in use.
+            now.field.focus();
+            now.field.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+            await sleep(300);
+            button = find(now.root);
+          }
+          if (!button || button.disabled || button.getAttribute("aria-disabled") === "true") break;
+          const before = now.n;
+          press(button);
+          const next = await until(() => { const a = added(id); return a && a.n !== before && a; }, 6000, 100);
+          if (!next) { misses++; continue; }
+          if (next.n === 0) {
+            // It was already at the least you can buy, so put that back.
+            now = next;
+            const problem = await addOne();
+            if (problem) return problem;
+            step = least;
+            continue;
+          }
+          misses = 0;
+          clicked = true;
+          step = tidy(Math.abs(next.n - before));
+          now = next;
+          await sleep(150);
+        }
+        // The store may correct the amount once it catches up.
+        if (clicked) { await sleep(1200); now = added(id) || now; }
       }
-      if (now.n !== target && now.field) {
-        typeInto(now.field, target);
-        await until(() => added(id)?.n === target, 6000);
+
+      const most = Number(now.field?.max) || Infinity;
+      let typed = false;
+      if (clickHelps() && now.field && now.n < most && Date.now() < deadline) {
+        const size = step || 1;
+        const value = Math.min(most, unit && step ? Math.max(size, tidy(Math.round(target / size) * size)) : target);
+        typed = true;
+        await typeInto(now.field, value);
+        await until(() => added(id)?.n === value, 6000);
         await sleep(1200);      // it can look right until the store answers
         now = added(id) || now;
       }
-      const unit = byGram ? " g" : "";
-      return now.n === target
-        ? done("added", `${now.text}${unit} in your ${place}`)
-        : done("partial", `The store shows ${now.text}${unit} in your ${place}, not ${target}${unit}.`);
+
+      const show = (n) => unit ? `${n} ${unit}` : `${n}`;
+      const near = !clickHelps() || (unit && Math.abs(target - now.n) <= target * 0.1);
+      if (near) {
+        return { ...done("added", `${show(now.n)} in your ${place}` + (now.n === target ? "" : `, the closest to ${show(target)}`)), typed };
+      }
+      return { ...done("partial", `The store shows ${show(now.n)} in your ${place}, not ${show(target)}.` +
+        (now.n >= most ? " That's the most it allows." : "")), typed, debug: describe() };
     },
 
     // What's on the list right now. `empty` only if the page says so.
