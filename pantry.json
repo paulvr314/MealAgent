@@ -52,7 +52,7 @@
     "category": "sauces"
   },
   "worcestershire sauce": {
-    "status": "out",
+    "status": "have",
     "category": "sauces"
   },
   "hot sauce": {
@@ -84,7 +84,7 @@
     "category": "sauces"
   },
   "crushed tomatoes": {
-    "status": "out",
+    "status": "have",
     "category": "sauces"
   },
   "rice": {
@@ -92,7 +92,7 @@
     "category": "dry goods"
   },
   "pasta": {
-    "status": "out",
+    "status": "have",
     "category": "dry goods"
   },
   "dried lentils": {
@@ -160,7 +160,7 @@
     "category": "spices"
   },
   "smoked paprika": {
-    "status": "out",
+    "status": "have",
     "category": "spices"
   },
   "sweet paprika": {

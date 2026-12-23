@@ -122,6 +122,10 @@ async function generate() {
 // The extension does the clicking at Save-On-Foods; this page decides each step.
 // job = { label, done, total, pause } while something is running.
 let job = null, jobError = null;
+// Must match extension/manifest.json. Chrome keeps running the old extension
+// until it's reloaded, and an old one ignores steps it doesn't know.
+const EXTENSION_VERSION = "1.4";
+
 const pending = new Map();
 
 window.addEventListener("message", (e) => {
@@ -157,7 +161,7 @@ async function storeStep(op, args) {
   for (;;) {
     if (job.stop) throw new Stopped();
     const answer = await extension(op, args);
-    if (!answer) return { error: "The extension stopped answering." };
+    if (!answer) return { error: "The extension didn't answer. Reload it in chrome://extensions, then reload this page." };
     if (answer.debug) request("/api/order/debug", { op, args, ...answer }).catch(() => {});
     if (!answer.needs) return answer;
     await pause(answer.needs);
@@ -170,7 +174,12 @@ async function runJob(label, work) {
   jobError = null;
   render();
   try {
-    if (!await extension("ping", {}, 1500)) throw new Error("setup");
+    const found = await extension("ping", {}, 1500);
+    if (!found) throw new Error("setup");
+    if (found.error) throw new Error(found.error);
+    if (found.version !== EXTENSION_VERSION) throw new Error(
+      `Chrome is running version ${found.version} of the MealAgent extension, but this page needs ${EXTENSION_VERSION}. ` +
+      "Open chrome://extensions, click the reload arrow on “MealAgent ordering”, then reload this page.");
     await work();
   } catch (e) {
     if (!(e instanceof Stopped)) jobError = e.message;
@@ -235,15 +244,51 @@ const findProducts = () => runJob("Starting…", async () => {
   toast("Products found. Check them, then fill your cart.");
 });
 
-const wantsAdding = (l) => l.include && l.choice && (l.result || {}).status !== "added";
+// Take everything off the store's list, so the order starts from nothing.
+async function emptyList() {
+  const removed = new Set();
+  let looks = 0;
+  for (let round = 0; round < 8; round++) {
+    progress({ label: "Checking what's already on your Save-On list…" });
+    const seen = await storeStep("list");
+    if (seen.error) throw new Error(seen.error);
+    if (!seen.count) {
+      // Not every empty list says so. We've seen this one's items, so having
+      // opened and closed it again without any showing is proof enough.
+      if (!seen.empty && removed.size && ++looks < 2) continue;
+      if (!seen.empty && !removed.size) await pause(
+        "I couldn't tell whether your Save-On list is empty. Check it in its window, empty it if needed, then continue.");
+      return [...removed];
+    }
+    for (let left = seen.count; left > 0;) {
+      progress({ label: `Emptying your Save-On list, ${left} left` });
+      const step = await storeStep("clearSome");
+      for (const name of step.removed || []) removed.add(name);
+      if (step.error) {
+        await pause(`${step.error} Empty the list in the Save-On-Foods window, then continue.`);
+        break;
+      }
+      left = step.removed.length ? step.left : 0;
+    }
+  }
+  throw new Error("Items keep coming back on your Save-On list, so I stopped before adding anything. Empty it yourself, then try again.");
+}
 
-const fillCart = () => runJob("Starting…", async () => {
+const fillCart = (startOver) => runJob("Starting…", async () => {
   await openStore();
-  const lines = state.order.lines.filter(wantsAdding);
+  if (startOver) state = await request("/api/order/restart", {});
+  if (!state.order.cleared_at && !state.order.filled_at) {
+    state = await request("/api/order/cleared", { removed: await emptyList() });
+  }
+  const steps = state.order.lines.flatMap((line) => line.todo.map((step) => ({ line, step })));
+  const stuckLines = new Set();
   let failures = 0;
-  for (const [i, line] of lines.entries()) {
-    progress({ label: `Adding ${line.name}`, done: i, total: lines.length });
-    const got = await storeStep("add", { query: line.query, id: line.choice, count: line.count });
+  for (const [i, { line, step }] of steps.entries()) {
+    if (stuckLines.has(line.name)) continue;   // don't add a swap if the old one is still there
+    const doing = step.count === 0 ? "Removing" : line.placed && line.placed.id === step.id ? "Updating" : "Adding";
+    progress({ label: `${doing} ${line.name}`, done: i, total: steps.length });
+    const got = await storeStep("set", { query: line.query, ...step });
+    if (got.error) stuckLines.add(line.name);
     state = await request("/api/order/result", {
       name: line.name, status: got.error ? "failed" : got.status, message: got.error || got.message });
     failures = got.error ? failures + 1 : 0;
@@ -288,7 +333,7 @@ function orderLine(line) {
   const product = line.candidates.find((c) => c.id === line.choice);
   const edit = (body) => act("/api/order/line", { name: line.name, ...body });
   const locked = Boolean(job) || busy;
-  const status = line.result && { added: "✓ In cart", partial: "⚠ Partly added", failed: "✗ Not added" }[line.result.status];
+  const status = line.result && { added: "✓ Added", partial: "⚠ Partly added", failed: "✗ Not done", removed: "Removed" }[line.result.status];
   return h("li", { class: "order-line" },
     h("label", { class: "check" },
       h("input", { type: "checkbox", checked: line.include, disabled: locked || !line.choice,
@@ -306,7 +351,9 @@ function orderLine(line) {
         onchange: (e) => edit({ count: Number(e.target.value) }) })),
     product && h("div", { class: "muted small" }, product.text),
     !line.result && (line.note || !line.sure) && h("div", { class: "drift" }, `⚠ ${line.note || "Check this one."}`),
-    status && h("div", { class: line.result.status === "added" ? "small" : "drift" }, `${status}. ${line.result.message}`));
+    state.order.filled_at && !line.result && line.todo.length > 0 &&
+      h("div", { class: "drift" }, line.include ? "Changed. Update your cart to apply it." : "Will be removed when you update your cart."),
+    status && h("div", { class: ["added", "removed"].includes(line.result.status) ? "small" : "drift" }, `${status}. ${line.result.message}`));
 }
 
 function orderCard() {
@@ -326,9 +373,9 @@ function orderCard() {
     jobCard(), h("div", { class: "row" }, start("Order these groceries", "primary"), check));
 
   const chosen = order.lines.filter((l) => l.include && l.choice);
-  const left = order.lines.filter(wantsAdding);
+  const changes = order.lines.filter((l) => l.todo.length > 0);
   const total = chosen.reduce((sum, l) => sum + l.count * (l.candidates.find((c) => c.id === l.choice).price || 0), 0);
-  const attention = (l) => (l.result ? l.result.status !== "added" : !l.sure);
+  const attention = (l) => (l.result ? ["partial", "failed"].includes(l.result.status) : !l.sure);
   const lines = [...order.lines].sort((a, b) => attention(b) - attention(a));
   const missing = order.lines.filter((l) => !l.choice);
   return h("section", { class: "card" },
@@ -337,11 +384,20 @@ function orderCard() {
         h("div", { class: "muted small" }, `${plural(chosen.length, "item")}, about ${money(total)} before weights, deposits, tax and fees`)),
       h("div", { class: "row" },
         start("Search again", null),
-        left.length > 0 && button(order.filled_at ? `Retry ${plural(left.length, "item")}` : "Fill my cart", fillCart,
-          "primary", { disabled: blocked, "data-key": "fill" }))),
+        order.filled_at && button("Empty and refill", () => {
+          if (confirm("Remove everything from your Save-On list, including anything you added yourself, and add this order again?")) fillCart(true);
+        }, null, { disabled: blocked, "data-key": "refill" }),
+        changes.length > 0 && button(order.filled_at ? `Update my cart (${plural(changes.length, "change")})` : "Fill my cart",
+          () => fillCart(false), "primary", { disabled: blocked, "data-key": "fill" }))),
     jobCard(),
+    !order.filled_at && !order.cleared_at && !job && h("p", { class: "muted small" },
+      "Filling starts by removing everything already on your Save-On list."),
+    (order.removed || []).length > 0 && h("details", null,
+      h("summary", null, `Removed ${plural(order.removed.length, "item")} that ${order.removed.length === 1 ? "was" : "were"} already on your list`),
+      h("p", { class: "muted small" }, order.removed.join(" · "))),
     order.filled_at && !job && h("div", { class: "note" },
-      "Check the cart in the Save-On-Foods window, including anything that was already in it. Then choose a time and pay. " +
+      "Check the cart in the Save-On-Foods window. To change something, edit it here and update your cart. " +
+      "If it's still called a list, choose pickup or delivery there. Then pick a time and pay. " +
       "Once you've ordered, confirm it here to restock your pantry."),
     missing.length > 0 && !job && h("div", { class: "note warn" }, `Not found: ${missing.map((l) => l.name).join(", ")}. Add ${missing.length === 1 ? "it" : "these"} yourself.`),
     h("ul", { class: "items" }, lines.map(orderLine)));

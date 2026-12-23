@@ -11,6 +11,10 @@ State:
     order.json        the current order, tied to one shopping list
     product_map.json  item name -> the product bought last time
 
+Each line's `placed` is what we last put on the store's list for it. Comparing
+that with what the line now asks for gives `todo`: the removals and amounts an
+update has to make.
+
 Nothing here, or in the extension, checks out or pays. Filling a cart doesn't
 touch the pantry either: that stays with shopping_list.confirm_list.
 
@@ -43,7 +47,7 @@ MAX_CANDIDATES = 10
 MAX_COUNT = 20
 # Buying more packs than this is more likely a misread size than a real need.
 SUSPICIOUS_COUNT = 6
-RESULT_STATUSES = ("added", "partial", "failed")
+RESULT_STATUSES = ("added", "partial", "failed", "removed")
 
 
 class Match(BaseModel):
@@ -108,6 +112,54 @@ def load_order(shopping_list: dict | None) -> dict | None:
     order = _read(ORDER_FILE, None)
     if not order or not shopping_list or order["list"] != shopping_list["generated_at"]:
         return None
+    for line in order["lines"]:
+        line.setdefault("placed", _placed_before_tracking(line))
+    return order
+
+
+def _placed_before_tracking(line: dict) -> dict | None:
+    """Orders filled before `placed` existed only have the result's message."""
+    result = line.get("result") or {}
+    if result.get("status") not in ("added", "partial"):
+        return None
+    shown = re.match(r"\d+\b(?!\.)", result.get("message", ""))
+    return {"id": line["choice"], "count": int(shown[0]) if shown else None}
+
+
+_SIZE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(kilograms?|kg|grams?|g|pounds?|lbs?)\b", re.I)
+
+
+def product_grams(name: str) -> float | None:
+    """The weight in a product's name: "Beans - Green, 1 Pound" -> 454."""
+    sizes = _SIZE_RE.findall(name)
+    if not sizes:
+        return None
+    amount, unit = sizes[-1]
+    per = {"k": 1000, "g": 1, "p": 453.6, "l": 453.6}[unit[0].lower()]
+    return round(float(amount) * per)
+
+
+def line_todo(line: dict) -> list[dict]:
+    """The steps that bring the store's list in line with this line."""
+    placed, choice = line["placed"], line["choice"] if line["include"] else None
+    steps = []
+    if placed and placed["id"] != choice:
+        steps.append({"id": placed["id"], "count": 0, "grams": None})
+    if choice and placed != {"id": choice, "count": line["count"]}:
+        name = next(c["name"] for c in line["candidates"] if c["id"] == choice)
+        grams = product_grams(name)
+        steps.append({"id": choice, "count": line["count"],
+                      # For products the store sells by the gram.
+                      "grams": round(grams * line["count"]) if grams else None})
+    return steps
+
+
+def view(shopping_list: dict | None) -> dict | None:
+    """The order as the page shows it, with each line's `todo` worked out."""
+    order = load_order(shopping_list)
+    if order:
+        for line in order["lines"]:
+            line["todo"] = line_todo(line)
     return order
 
 
@@ -248,7 +300,7 @@ def build_lines(shopping_list: dict, results: list, client=None) -> list[dict]:
             raise MealAgentError("The search results don't match the shopping list.")
         line = dict(wanted[r["name"]], query=str(r.get("query") or r["name"])[:100])
         line["candidates"] = _clean_candidates(r.get("candidates"))
-        line["result"] = None
+        line["result"] = line["placed"] = None
         past = known.get(pantry.normalize(line["name"]))
         usual = [c for c in line["candidates"]
                  if past and c["id"] == past["id"] and c["available"]]
@@ -266,11 +318,16 @@ def build_lines(shopping_list: dict, results: list, client=None) -> list[dict]:
 
 
 def save_lines(shopping_list: dict, lines: list[dict]) -> None:
-    """Merge matched lines into the order, creating it if needed."""
-    order = load_order(shopping_list) or {
+    """Merge matched lines into the order.
+
+    A full set of lines is a new search, so it starts a new order: the next fill
+    empties the store's list first.
+    """
+    full = {l["name"] for l in lines} >= {s["name"] for s in searches(shopping_list)}
+    order = (None if full else load_order(shopping_list)) or {
         "list": shopping_list["generated_at"], "store": "Save-On-Foods",
         "created_at": datetime.now().isoformat(timespec="seconds"),
-        "filled_at": None, "lines": [],
+        "cleared_at": None, "removed": [], "filled_at": None, "lines": [],
     }
     new = {l["name"]: l for l in lines}
     seen = {l["name"] for l in order["lines"]}
@@ -299,18 +356,29 @@ def edit_line(shopping_list: dict | None, body: dict) -> None:
             raise MealAgentError(f"The count must be from 1 to {MAX_COUNT}.")
         line.update(count=count, sure=True, note="", result=None)
     if "include" in body:
-        line["include"] = body["include"] is True and line["choice"] is not None
+        line.update(include=body["include"] is True and line["choice"] is not None,
+                    result=None)
     write_json(ORDER_FILE, order)
 
 
 def record_result(shopping_list: dict | None, body: dict) -> None:
-    """Save what happened to one line, and remember a product that worked."""
+    """Save what happened to one step, and remember a product that worked.
+
+    After a swap, removing the old product and adding the new one are separate
+    steps, so a failed removal is never forgotten.
+    """
     order = _require_order(shopping_list)
     line = _line(order, body.get("name"))
     if body.get("status") not in RESULT_STATUSES:
         raise MealAgentError("Unknown result.")
     line["result"] = {"status": body["status"],
                       "message": str(body.get("message") or "")[:300]}
+    if body["status"] == "removed":
+        line["placed"] = None
+    elif body["status"] != "failed":
+        # A partial amount never equals the count, so it stays in `todo`.
+        line["placed"] = {"id": line["choice"],
+                          "count": line["count"] if body["status"] == "added" else None}
     write_json(ORDER_FILE, order)
     if body["status"] == "added":
         known = _read(PRODUCT_MAP_FILE, {})
@@ -318,6 +386,24 @@ def record_result(shopping_list: dict | None, body: dict) -> None:
         known[pantry.normalize(line["name"])] = {
             "id": product["id"], "product": product["name"], "query": line["query"]}
         write_json(PRODUCT_MAP_FILE, dict(sorted(known.items())))
+
+
+def restart(shopping_list: dict | None) -> None:
+    """Forget what's on the store's list, because it's about to be emptied."""
+    order = _require_order(shopping_list)
+    order.update(cleared_at=None, filled_at=None, removed=[])
+    for line in order["lines"]:
+        line["placed"] = line["result"] = None
+    write_json(ORDER_FILE, order)
+
+
+def record_cleared(shopping_list: dict | None, body: dict) -> None:
+    """The store's list is empty; keep the names of what was removed."""
+    order = _require_order(shopping_list)
+    removed = body.get("removed")
+    order["removed"] = [str(n)[:150] for n in removed][:200] if isinstance(removed, list) else []
+    order["cleared_at"] = datetime.now().isoformat(timespec="seconds")
+    write_json(ORDER_FILE, order)
 
 
 def finish(shopping_list: dict | None) -> None:

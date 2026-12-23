@@ -46,11 +46,13 @@ async function ask(tabId, op, args) {
   let failure;
   for (let i = 0; i < 20; i++) {
     try {
-      return await chrome.tabs.sendMessage(tabId, { op, args });
+      const answer = await chrome.tabs.sendMessage(tabId, { op, args });
+      if (answer) return answer;
+      failure = "no answer";    // a page that's being left
     } catch (e) {
       failure = e;
-      await sleep(400);
     }
+    await sleep(400);
   }
   return { needs: "MealAgent can't read the store window. Make sure it shows saveonfoods.com, then continue.",
            detail: String(failure) };
@@ -58,6 +60,8 @@ async function ask(tabId, op, args) {
 
 async function go(tabId, url) {
   await sleep(PAUSE_MS);
+  // Without this, the old page can answer the next step just before it unloads.
+  await chrome.tabs.sendMessage(tabId, { op: "leave" }).catch(() => {});
   await chrome.tabs.update(tabId, { url });
   await sleep(300);             // let the tab leave its old "complete" state
   await loaded(tabId);
@@ -103,6 +107,32 @@ function makeTemplate(url, query) {
   return null;
 }
 
+// Get to where the list's contents can be seen: { count, ids, empty }.
+async function showList(tabId) {
+  let seen = await ask(tabId, "listed");
+  // It may be open already, and then a click would close it.
+  for (let n = -1; n < 3; n++) {
+    if (n >= 0) {
+      const click = await ask(tabId, "openList", { n });
+      if (!click.ok || !click.opened) break;
+    }
+    const deadline = Date.now() + 6000;
+    let emptyFor = 0;
+    while (Date.now() < deadline) {
+      if (!seen.ok || seen.count) return seen;
+      // A list can say it's empty for a moment while it loads.
+      emptyFor = seen.empty ? emptyFor + 1 : 0;
+      if (emptyFor >= 3) return seen;
+      if (n < 0 && !seen.empty) break;
+      await sleep(700);
+      await loaded(tabId);
+      seen = await ask(tabId, "listed");
+    }
+    if (!seen.ok || seen.count) return seen;
+  }
+  return seen;
+}
+
 const ops = {
   async ping() {
     return { ok: true, version: chrome.runtime.getManifest().version };
@@ -130,22 +160,46 @@ const ops = {
     return shown.ok ? ask(tab.id, "read", { query }) : shown;
   },
 
-  async add({ query, id, count }) {
+  async set({ query, id, count, grams }) {
     const tab = await storeTab();
     if (!tab) return { error: "The store window was closed. Start again." };
+    if (count === 0) {
+      const list = await showList(tab.id);
+      if (list.needs) return list;
+      const gone = list.count ? await ask(tab.id, "remove", { id }) : {};
+      if (gone.needs) return gone;
+      // The dropdown closing also hides the row, so look at the list again.
+      if (gone.found) {
+        const after = await showList(tab.id);
+        if (after.ok && (after.empty || after.count) && !(after.ids || []).includes(id)) return gone;
+      }
+      // Otherwise try the product's own card on the results page.
+    }
     const shown = await showResults(tab.id, query);
     if (!shown.ok) return shown;
-    const answer = await ask(tab.id, "add", { id, count });
+    const answer = await ask(tab.id, "set", { id, count, grams });
     // You may switch store, pickup or delivery now, which changes the address.
     if (answer.needs) await chrome.storage.session.remove("template");
     return answer;
+  },
+
+  async list() {
+    const tab = await storeTab();
+    if (!tab) return { error: "The store window was closed. Start again." };
+    return showList(tab.id);
+  },
+
+  async clearSome() {
+    const tab = await storeTab();
+    if (!tab) return { error: "The store window was closed. Start again." };
+    return ask(tab.id, "clearSome");
   },
 
   async cart() {
     const tab = await storeTab();
     if (!tab) return { error: "The store window was closed. Your cart is still in your account." };
     await focusTab(tab);
-    return ask(tab.id, "cart");
+    return showList(tab.id);
   },
 };
 

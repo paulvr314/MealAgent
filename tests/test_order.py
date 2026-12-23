@@ -1,6 +1,7 @@
 """Matching search results to list lines, with a fake Claude client."""
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -98,7 +99,69 @@ def test_untrusted_search_results_are_cleaned(pantry_file):
 
 
 def test_second_search_merges_into_the_order(pantry_file):
-    lines = [dict(name=n, choice=None) for n in ("a", "b")]
-    order.save_lines(LIST, lines)
-    order.save_lines(LIST, [dict(name="b", choice="9")])
+    two = {**LIST, "fresh": [{"name": n, "quantity": "1"} for n in ("a", "b")]}
+    order.save_lines(two, [dict(name=n, choice=None) for n in ("a", "b")])
+    order.save_lines(two, [dict(name="b", choice="9")])
     assert [l["choice"] for l in read(order.ORDER_FILE)["lines"]] == [None, "9"]
+
+
+@pytest.mark.parametrize("name, grams", [
+    ("Beans - Green, Whole, Fresh, 1 Pound", 454), ("Cashews - Roasted, Bulk, 100 Gram", 100),
+    ("Chicken Thighs, Family Pack, 1.13 Kilogram", 1130), ("Black Beans, 398 Millilitre", None),
+    ("Lemons - Large, Fresh, 1 Each", None),
+])
+def test_product_grams(name, grams):
+    assert order.product_grams(name) == grams
+
+
+def line(placed, include=True, choice="1", count=2):
+    return {"placed": placed, "include": include, "choice": choice, "count": count,
+            "candidates": [product("1"), product("2", "Green Beans, 1 Pound")]}
+
+
+@pytest.mark.parametrize("line, steps", [
+    (line(None), [("1", 2)]),                                       # not added yet
+    (line({"id": "1", "count": 2}), []),                            # as wanted
+    (line({"id": "1", "count": 3}), [("1", 2)]),                    # count changed
+    (line({"id": "1", "count": 2}, include=False), [("1", 0)]),     # unticked
+    (line({"id": "2", "count": 2}), [("2", 0), ("1", 2)]),          # swapped
+    (line({"id": "1", "count": None}), [("1", 2)]),                 # partly added
+    (line(None, include=False), []),
+    (line(None, include=False, choice=None), []),
+])
+def test_update_steps(line, steps):
+    assert [(s["id"], s["count"]) for s in order.line_todo(line)] == steps
+
+
+def test_weight_is_passed_for_items_sold_by_the_gram():
+    assert order.line_todo(line(None, choice="2"))[0]["grams"] == 908
+
+
+def test_orders_from_before_tracking_are_understood(pantry_file):
+    def old(name, status, message, **extra):
+        result = {"status": status, "message": message}
+        return {**line(None), "name": name, "result": result, **extra}
+    lines = [old("chicken", "added", "2 already in your list", count=1),
+             old("paprika", "added", "1 in your list", include=False),
+             old("beans", "failed", "")]
+    for l in lines:
+        del l["placed"]
+    order.ORDER_FILE.write_text(json.dumps({"list": LIST["generated_at"], "lines": lines}), encoding="utf-8")
+    todo = [[(s["id"], s["count"]) for s in l["todo"]] for l in order.view(LIST)["lines"]]
+    assert todo == [[("1", 1)], [("1", 0)], [("1", 2)]]
+
+
+def test_a_new_search_starts_a_new_order(pantry_file):
+    order.save_lines(LIST, [dict(name="Black Beans", choice=None)])
+    order.record_cleared(LIST, {"removed": ["Old soup"]})
+    order.finish(LIST)
+    order.save_lines(LIST, [dict(name="Black Beans", choice=None)])
+    saved = read(order.ORDER_FILE)
+    assert saved["cleared_at"] is None and saved["filled_at"] is None
+
+
+def test_page_and_extension_versions_match():
+    """The page refuses to work with any other version of the extension."""
+    root = Path(order.__file__).parent
+    version = json.loads((root / "extension/manifest.json").read_text(encoding="utf-8"))["version"]
+    assert f'EXTENSION_VERSION = "{version}"' in (root / "ui/app.js").read_text(encoding="utf-8")

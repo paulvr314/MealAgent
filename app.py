@@ -118,7 +118,7 @@ def build_state() -> dict:
         "weeks": history["weeks"],
         "generating": Generation.running,
         "generation_error": Generation.error,
-        "order": order.load_order(current_list),
+        "order": order.view(current_list),
         "searches": order.searches(current_list) if current_list else [],
         "matching": Matching.running,
         "matching_error": Matching.error,
@@ -262,6 +262,14 @@ def do_order_result(body: dict) -> None:
     order.record_result(_open_list(), body)
 
 
+def do_order_restart(body: dict) -> None:
+    order.restart(_open_list())
+
+
+def do_order_cleared(body: dict) -> None:
+    order.record_cleared(_open_list(), body)
+
+
 def do_order_done(body: dict) -> None:
     order.finish(_open_list())
 
@@ -279,6 +287,8 @@ ACTIONS = {
     "/api/order/match": do_order_match,
     "/api/order/line": do_order_line,
     "/api/order/result": do_order_result,
+    "/api/order/restart": do_order_restart,
+    "/api/order/cleared": do_order_cleared,
     "/api/order/done": do_order_done,
     "/api/order/discard": do_order_discard,
     "/api/order/debug": do_order_debug,

@@ -9,7 +9,7 @@
 (() => {
   const ID = /\/product\/[^?#]*-id-(\d+)/;
   const PRICE = /\$\s?\d+(?:\.\d\d)?/;
-  const CHECKOUT = /check\s?out|place order|pay/i;
+  const CHECKOUT = /check\s?out|place order|\bpay\b/i;
 
   const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
   const squash = (text) => (text || "").replace(/\s+/g, " ").trim();
@@ -31,28 +31,37 @@
   }
 
   // A product shows up as a link ending in -id-<code> or a picture named <code>.
-  const PRODUCT = 'a[href*="/product/"], img[src*="/detail/"], img[data-src*="/detail/"]';
+  const PRODUCT = 'a[href*="/product/"], img[src*="/detail/"], img[src*="/cell/"], img[data-src*="/detail/"]';
   const productId = (el) => el.tagName === "A"
     ? (el.pathname.match(ID) || [])[1]
-    : ((el.getAttribute("src") || el.dataset.src || "").match(/\/detail\/(\d{8,14})\b/) || [])[1];
+    : ((el.getAttribute("src") || el.dataset.src || "").match(/\/(?:detail|cell)\/(\d{3,14})\b/) || [])[1];
   const idsIn = (el) => new Set([...el.querySelectorAll(PRODUCT)].map(productId).filter(Boolean));
   const isEdge = (el) => !el || el === document.body || el.tagName === "MAIN";
 
   // Products on the page: id -> the element holding that product and no other.
   function cards() {
     const found = new Map();
+    // Save-On's own result cards, as seen in December 2026. This leaves out the
+    // sponsored strip and the panel showing what's already on your list.
+    for (const el of all('[data-testid^="ProductCardWrapper-"]')) {
+      const id = el.dataset.testid.slice("ProductCardWrapper-".length);
+      if (/^\d+$/.test(id) && !found.has(id)) found.set(id, el);
+    }
+    if (found.size) return found;
+    // Otherwise work it out from product links, pictures and prices.
     for (const el of document.querySelectorAll(PRODUCT)) {
       const id = productId(el);
       if (!id || found.has(id) || !(visible(el) || visible(el.parentElement))) continue;
       let tile = null;
       for (let box = el; !isEdge(box) && idsIn(box).size <= 1; box = box.parentElement) {
         if (!PRICE.test(box.innerText)) continue;
-        // Prefer the box with the cart controls. Every card also has an "Add to
-        // List" button, which can sit in a smaller box without them.
-        if (addButton(box) || plusButton(box)) { tile = box; break; }
+        // Prefer the box with the cart controls: a separate "Add to List" button
+        // could sit in a smaller box without them.
+        if (cartButton(box) || plusButton(box)) { tile = box; break; }
         if (!tile && buttons(box).length) tile = box;
       }
-      if (tile) found.set(id, tile);
+      // The open list's rows have pictures and prices too, but aren't results.
+      if (tile && !tile.querySelector('input[name^="checkbox_"]')) found.set(id, tile);
     }
     return found;
   }
@@ -139,28 +148,178 @@
              available: !/out of stock|unavailable|sold out/i.test(text) };
   }
 
-  // ---- cart controls inside one card ----
+  // ---- cart controls ----
+  //
+  // Until you book a pickup or delivery time, Save-On calls the cart your "list"
+  // and labels the same button "Add to List". Both work the same way here.
+
+  const cartButton = (card) =>
+    buttons(card).find((b) => /^addToCart/i.test(b.dataset.testid || "")) ||
+    buttons(card).find((b) => /\badd\b.*\bcart\b/i.test(label(b)));
 
   const addButton = (card) =>
-    buttons(card).find((b) => /\badd\b.*\bcart\b/i.test(label(b))) ||
-    buttons(card).find((b) => /^add\b/i.test(label(b)) && !/list|favou?rite|note|one|another|more/i.test(label(b)));
+    cartButton(card) || buttons(card).find((b) => /^add\b/i.test(label(b)) && !/favou?rite|note|one|another|more/i.test(label(b).slice(0, 20)));
 
-  const plusButton = (card) =>
-    buttons(card).find((b) => /increase|increment|^\+$|^plus$|add (one|another|more)/i.test(label(b)));
+  const plusButton = (root) =>
+    buttons(root).find((b) => /^(increase|increment|add (one|another|more))\b|increase quantity|^\+$|^plus$/i.test(label(b)));
 
-  // How many the card says are in the cart: { n, text }, or null if unclear.
-  function inCart(card) {
-    if (!plusButton(card)) return addButton(card) ? { n: 0, text: "0" } : null;
-    // Some shops show a counter before anything is added.
-    if (buttons(card).some((b) => /\badd\b.*\bcart\b/i.test(label(b)) && !/another|more|one/i.test(label(b)))) {
-      return { n: 0, text: "0" };
+  const NUMBER = 'input[type=number], [role=spinbutton], input[aria-label*="quantity" i]';
+
+  const minusButton = (root) =>
+    buttons(root).find((b) => /^(decrease|decrement|minus)\b|decrease quantity|^[-\u2212\u2013]$/i.test(label(b)));
+
+  // The names a developer gives an element, which is all an icon may have.
+  const ownNames = (el) => [el.getAttribute("class"), el.id, el.dataset.testid, el.getAttribute("title"),
+    el.getAttribute("href"), el.getAttribute("xlink:href"), el.getAttribute("src")].join(" ");
+  const TRASH = /trash|garbage|remove|delete|[-_ ]bin\b/i;
+
+  const hasTrash = (el) => [el, ...el.querySelectorAll("*")].some((part) => TRASH.test(ownNames(part)));
+
+  // The garbage can: a button labelled Remove, or one holding a trash icon, or
+  // the icon itself. Never the favourites heart, or anything for the whole list.
+  function removeButton(root) {
+    const skip = (el) => /favou?rite/i.test(label(el) + ownNames(el)) || el.closest('[data-testid*="avorite"]') ||
+      /\b(all|empty|clear)\b/i.test(label(el));
+    const able = buttons(root).filter((b) => !skip(b));
+    return able.find((b) => /^(remove|delete|trash)\b/i.test(label(b))) ||
+      able.find(hasTrash) ||
+      all("svg, img, i, span, a", root).filter((el) => !skip(el) && hasTrash(el)).pop();
+  }
+
+  // The garbage can for a row of the list. It can sit just outside the part of
+  // the row that holds the amount, and might be an icon with no name at all.
+  function rowRemoveButton(row) {
+    for (let el = row, i = 0; i < 4 && !isEdge(el); el = el.parentElement, i++) {
+      if (el.querySelectorAll('input[name^="checkbox_"]').length > 1) break;
+      const named = removeButton(el);
+      if (named) return named;
+      const icons = buttons(el).filter((b) => !label(b) && b.querySelector("svg"));
+      if (icons.length === 1) return icons[0];
     }
-    const field = all("input, [role=spinbutton], select", card)
-      .map((el) => el.value ?? el.getAttribute("aria-valuetext") ?? el.getAttribute("aria-valuenow") ?? el.innerText)
-      .find((v) => /\d/.test(v || ""));
-    const text = field || (squash(card.innerText).match(/(\d+(?:\.\d+)?)\s*(?:\w+\s+)?in (?:your )?cart/i) || [])[1] ||
-      all("span, div, p", card).map((el) => squash(el.innerText)).find((t) => /^\d+(\.\d+)?(\s?(kg|g|lb|ea))?$/i.test(t));
-    return text ? { n: parseFloat(text), text: squash(text) } : null;
+    return null;
+  }
+
+  const press = (el) => el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, view: window }));
+
+  // Everything already on the list: id -> its row. Save-On's rows have a
+  // checkbox named checkbox_<id>; failing that, any product with an amount box
+  // or a remove button that isn't a search result or a promotion.
+  function listRows() {
+    const rows = new Map();
+    const controls = (el) => el.querySelector(NUMBER) || removeButton(el);
+    for (const box of document.querySelectorAll('input[name^="checkbox_"]')) {
+      const id = box.name.slice("checkbox_".length);
+      let row = box;
+      while (!isEdge(row) && row.querySelectorAll('input[name^="checkbox_"]').length <= 1) {
+        // A closed dropdown can leave its rows in the page, hidden.
+        if (controls(row)) { if (visible(row)) rows.set(id, row); break; }
+        row = row.parentElement;
+      }
+    }
+    if (rows.size) return rows;
+    for (const el of document.querySelectorAll(PRODUCT)) {
+      const id = productId(el);
+      if (!id || rows.has(id) || el.closest('[data-testid^="ProductCardWrapper-"], .pfg-fpc-card')) continue;
+      for (let row = el; !isEdge(row) && idsIn(row).size <= 1; row = row.parentElement) {
+        if (cartButton(row)) break;
+        if (controls(row) && visible(row)) { if (!inCarousel(row)) rows.set(id, row); break; }
+      }
+    }
+    return rows;
+  }
+  const listRow = (id) => listRows().get(id) || null;
+
+  function rowName(row) {
+    const link = [...row.querySelectorAll("a")].map((a) => squash(a.innerText)).sort((a, b) => b.length - a.length)[0];
+    const image = row.querySelector("img[alt]");
+    return link || squash(image && image.alt) || squash(row.innerText).slice(0, 80);
+  }
+
+  // Some shops show a counter beside "Add to Cart" before anything is added.
+  const counterOnly = (card) => /\badd to cart\b/i.test(buttons(card).map(label).join(" | "));
+
+  // Is any of this product on the list, whatever its amount box says? Judged by
+  // the amount controls: a card can have other "Add..." buttons at any time.
+  function onList(id) {
+    const card = cards().get(id);
+    return Boolean(listRow(id) || (card && !counterOnly(card) &&
+      (card.querySelector(NUMBER) || minusButton(card) || plusButton(card))));
+  }
+
+  // Take a product off the list. Each way is tried only if the last did nothing.
+  async function takeOff(id) {
+    const root = () => listRow(id) || cards().get(id);
+    const gone = (ms) => until(() => !onList(id), ms);
+    const agree = async () => {
+      // Only answers a "remove this?" question that our own click brought up.
+      await sleep(400);
+      const box = all("[role=dialog], [role=alertdialog], [aria-modal=true], dialog[open]")
+        .find((d) => /\b(remove|delete)\b/i.test(d.innerText));
+      const yes = box && buttons(box).find((b) => /^(yes|ok|confirm|remove|delete)\b/i.test(label(b)) && !/all|list$/i.test(label(b)));
+      if (yes) yes.click();
+    };
+    if (!onList(id)) return true;
+    const remove = listRow(id) ? rowRemoveButton(listRow(id)) : removeButton(root());
+    if (remove) {
+      press(remove);
+      await agree();
+      if (await gone(6000) && (await sleep(800), !onList(id))) return true;
+    }
+    const countDown = async () => {
+      for (let i = 0; i < 40 && root(); i++) {
+        const minus = minusButton(root());
+        const before = added(id)?.n;
+        if (!minus || minus.disabled) return;
+        minus.click();
+        await agree();
+        if (!await until(() => !onList(id) || added(id)?.n !== before, 5000) || !onList(id)) return;
+      }
+    };
+    const few = added(id)?.n <= 5;
+    if (few) await countDown();
+    const field = onList(id) && root().querySelector(NUMBER);
+    if (field) {
+      typeInto(field, 0);
+      await agree();
+      if (await gone(5000) && (await sleep(800), !onList(id))) return true;
+    }
+    if (!few && onList(id)) await countDown();
+    await sleep(800);             // it can come back if the store refuses
+    return !onList(id);
+  }
+
+  // The store prices some things by weight and counts them in grams.
+  function pricedByWeight(card) {
+    const first = squash(card.innerText).match(/\$\s?\d+(?:\.\d\d)?\s*(\/\s*(?:lb|kg|100\s?g)\b)?/i);
+    return Boolean(first && first[1]);
+  }
+
+  // What the page says you have of a product: { n, text, root, field }, or null
+  // if it's unclear. n is 0 if there's only an Add button.
+  function added(id) {
+    const card = cards().get(id);
+    for (const root of [card, listRow(id)]) {
+      if (!root) continue;
+      const field = root.querySelector(NUMBER) || (plusButton(root) && root.querySelector("input, select"));
+      const value = field && (field.value ?? field.getAttribute("aria-valuenow") ?? field.innerText);
+      const before = root === card && counterOnly(card);
+      if (/\d/.test(value || "") && !before) return { n: parseFloat(value), text: squash(value), root, field };
+      const said = squash(root.innerText).match(/(\d+(?:\.\d+)?)\s*(?:\w+\s+)?in (?:your )?(?:cart|list)\b/i);
+      if (said) return { n: Number(said[1]), text: said[1], root, field: null };
+    }
+    return card && addButton(card) ? { n: 0, text: "0", root: card, field: null } : null;
+  }
+
+  // Type an amount, for when the + button is missing or does nothing. Save-On's
+  // box says to "enter the quantity desired and press Enter".
+  function typeInto(field, value) {
+    field.focus();
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(field, String(value));
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    field.dispatchEvent(new Event("change", { bubbles: true }));
+    const key = { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true };
+    for (const type of ["keydown", "keypress", "keyup"]) field.dispatchEvent(new KeyboardEvent(type, key));
+    field.blur();
   }
 
   // ---- things only a person should deal with ----
@@ -186,6 +345,9 @@
     // One tile from each list, so both results and promotions are shown.
     const lists = groups(new URLSearchParams(location.search).get("q") || "");
     const tiles = lists.map((g) => g.items[0][1]).slice(0, 4);
+    // Rows already added, so their controls can be checked too.
+    const rows = listRows();
+    tiles.push(...[...rows.values()].slice(0, 2));
     const samples = tiles.length ? tiles
       : links.map((a) => a.closest("li, article") || a.parentElement.parentElement || a);
     return {
@@ -194,8 +356,12 @@
       dialog: dialogText(),
       inputs: all("input").slice(0, 8).map((i) =>
         ({ type: i.type, name: i.name, placeholder: i.placeholder, label: i.getAttribute("aria-label") })),
+      onYourList: rows.size,
+      // What might open the list, in the order it would be tried.
+      openers: listOpeners().slice(0, 4).map((b) => b.outerHTML.slice(0, 1200)),
+      rowButtons: [...rows.values()].slice(0, 2).map((row) => (row.parentElement || row).outerHTML.slice(0, 5000)),
       lists: lists.map((g) => ({ products: g.items.length, share: g.share, promo: g.promo,
-        first: squash(g.items[0][1].innerText).slice(0, 80), buttons: buttons(g.items[0][1]).map(label) })),
+        first: squash(g.items[0][1].innerText).slice(0, 80), have: added(g.items[0][0])?.text, buttons: buttons(g.items[0][1]).map(label) })),
       // Links that might be results in a form cards() doesn't recognise.
       otherLinks: all("main a").filter((a) => !productId(a)).slice(0, 15).map((a) => a.getAttribute("href")),
       samples: samples.map((el) => el.outerHTML.slice(0, 6000)),
@@ -211,6 +377,43 @@
 
   const searchBox = () => all("input").find((i) =>
     i.type === "search" || /search/i.test([i.placeholder, i.getAttribute("aria-label"), i.name, i.id].join(" ")));
+
+  // What might open the list, best guess first. On Save-On-Foods it's a dropdown
+  // in the top right corner.
+  function listOpeners() {
+    const score = (b) => {
+      const text = label(b) + " " + (b.getAttribute("href") || "");
+      if (CHECKOUT.test(text + ownNames(b)) || /\b(add|remove|empty|delete|sign|log)\b|favou?rite/i.test(label(b))) return 0;
+      if (b.closest('article, [data-testid^="ProductCardWrapper-"]')) return 0;
+      const inside = [b, ...b.querySelectorAll("*")].map(ownNames).join(" ");
+      const named = /\b(cart|list)\b/i.test(text) ? 4 : /cart|basket|shopping-?list|list-?(button|toggle|icon)/i.test(inside) ? 3 : 0;
+      if (!named) return 0;
+      const box = b.getBoundingClientRect();
+      const corner = box.top + window.scrollY < 220 && box.left + box.width / 2 > window.innerWidth / 2;
+      const opens = b.hasAttribute("aria-expanded") || b.hasAttribute("aria-haspopup") || b.tagName !== "A";
+      return named + (corner ? 4 : 0) + (opens ? 2 : 0);
+    };
+    const right = (b) => b.getBoundingClientRect().right;
+    return all("a, button, [role=button]").map((b) => [score(b), b]).filter(([n]) => n > 0)
+      .sort((a, b) => b[0] - a[0] || right(b[1]) - right(a[1])).map(([, b]) => b);
+  }
+
+  // The box that held the rows. Still on screen with no rows, the list is empty.
+  let rowsBox = null;
+  function rememberBox(rows) {
+    const first = [...rows.values()][0];
+    if (!first) return;
+    let box = first.parentElement;
+    while (!isEdge(box) && ![...rows.values()].every((r) => box.contains(r))) box = box.parentElement;
+    if (!isEdge(box)) rowsBox = box;
+  }
+
+  function looksEmpty() {
+    const opener = listOpeners()[0];
+    return /(list|cart) is (currently )?empty|(nothing|no items) in your (list|cart)|your (list|cart) has no items/i.test(document.body.innerText) ||
+      Boolean(opener && /(^|\s)0(\s|$)|\b0 items?\b/i.test(label(opener))) ||
+      Boolean(rowsBox && rowsBox.isConnected && visible(rowsBox));
+  }
 
   const ops = {
     // Is there a chosen store and nothing in the way?
@@ -258,72 +461,126 @@
                products: items.map(([id, card]) => describeCard(id, card)), debug: describe() };
     },
 
-    // Bring the cart up to `count` of a product. Safe to repeat: it reads the
-    // current number first, and clicks Add at most once per call.
-    async add({ id, count }) {
-      const card = () => cards().get(id);
+    // Make the cart (or list) hold exactly `count` of a product; 0 removes it.
+    // Safe to repeat: it reads the current amount first, and clicks Add at most
+    // once per call. `grams` is used if the store counts this product by weight.
+    async set({ id, count, grams }) {
       const start = Date.now();
       const appear = () => {
-        const found = card();
+        // The product's card shows what the store accepted, so give it time to
+        // load before settling for its row in the list.
+        const found = (cards().get(id) || Date.now() - start > 8000) && added(id);
         // Long lists may only render as they're scrolled.
         if (!found && Date.now() - start > 3000) window.scrollBy(0, window.innerHeight * 0.7);
         return found;
       };
-      if (!await until(appear, 20000, 500)) {
-        const human = humanNeeded();
-        return human ? { needs: human } : stuck("This product wasn't on the results page.");
-      }
-      await until(() => inCart(card()), 5000);
-      let now = inCart(card());
+      let now = await until(appear, 20000, 500);
       if (!now) {
-        return buttons(card()).some((b) => /add to list/i.test(label(b)))
-          ? { needs: "Save-On-Foods only offers “Add to List” here, not “Add to Cart”. In its window, choose pickup or delivery (and a time if it asks), then continue.",
-              debug: describe() }
-          : stuck("Couldn't find this product's Add button.");
+        const human = humanNeeded();
+        if (human) return { needs: human };
+        return stuck(cards().get(id) ? "Couldn't find this product's Add button." : "This product wasn't on the results page.");
       }
-      if (now.n >= count) return { ok: true, status: "added", message: `${now.text} already in the cart` };
+      const card = () => cards().get(id);
+      const place = card() && /list/i.test(label(addButton(card()) || document.body).slice(0, 12)) ||
+        /in your list/i.test(now.field ? now.field.getAttribute("aria-label") : "") ? "list" : "cart";
+      const done = (status, message) => ({ ok: true, status, message, place });
 
+      if (count === 0) {
+        return await takeOff(id) ? done("removed", `Removed from your ${place}`)
+          : stuck(`Couldn't remove this from your ${place}. Remove it there yourself.`);
+      }
+
+      let step = 0;
       if (now.n === 0) {
-        const button = addButton(card());
+        const button = addButton(now.root);
         if (!button || button.disabled) return stuck("The Add button is missing or disabled.");
         button.scrollIntoView({ block: "center" });
         await sleep(300);
         button.click();
-        now = await until(() => card() && inCart(card())?.n > 0 && inCart(card()), 10000);
-        if (!now) return stuck("Clicked Add, but the store didn't show it in the cart. Check the cart before retrying.");
+        now = await until(() => added(id)?.n > 0 && added(id), 10000);
+        if (!now) return stuck(`Clicked Add, but the store didn't show it in your ${place}. Check there before retrying.`);
+        step = now.n;
       }
-      while (now.n < count) {
-        // 0.5 kg steps and the like: the number isn't a pack count.
-        if (!Number.isInteger(now.n) || /kg|g|lb/i.test(now.text)) {
-          return { ok: true, status: "partial", message: `Added ${now.text}. This is sold by weight, so set the amount yourself.` };
-        }
+
+      // "50" straight after adding something priced per pound means 50 g.
+      const byGram = now.n >= 10 && now.n !== count && card() && pricedByWeight(card());
+      if (byGram && !grams || !Number.isInteger(now.n) || /\d\s*(kg|g|lb)\b/i.test(now.text)) {
+        return done("partial", `The store shows ${now.text} in your ${place}. This is sold by weight, so set the amount yourself.`);
+      }
+      if (byGram) step = step || Number(now.field?.step) || 50;
+      const target = byGram ? Math.max(step, Math.round(grams / step) * step) : count;
+
+      // A few clicks for small changes, typing for the rest.
+      while (now.n !== target && !byGram && Math.abs(target - now.n) <= 5) {
         const before = now.n;
-        const plus = plusButton(card());
-        if (!plus || plus.disabled) break;
-        plus.click();
-        now = await until(() => card() && inCart(card())?.n > before && inCart(card()), 8000) || { n: before, text: String(before), stopped: true };
-        if (now.stopped) break;
+        const button = target > before ? plusButton(now.root) : minusButton(now.root);
+        if (!button || button.disabled) break;
+        button.click();
+        const next = await until(() => { const a = added(id); return a && a.n > 0 && a.n !== before && a; }, 6000);
+        if (!next) break;
+        now = next;
         await sleep(400);
       }
-      return now.n >= count
-        ? { ok: true, status: "added", message: `${now.text} in the cart` }
-        : { ok: true, status: "partial", message: `The store shows ${now.text} in the cart, not ${count}.` };
+      if (now.n !== target && now.field) {
+        typeInto(now.field, target);
+        await until(() => added(id)?.n === target, 6000);
+        await sleep(1200);      // it can look right until the store answers
+        now = added(id) || now;
+      }
+      const unit = byGram ? " g" : "";
+      return now.n === target
+        ? done("added", `${now.text}${unit} in your ${place}`)
+        : done("partial", `The store shows ${now.text}${unit} in your ${place}, not ${target}${unit}.`);
     },
 
-    async cart() {
-      const link = all("a, button").find((b) => {
-        const text = label(b) + " " + (b.getAttribute("href") || "");
-        return /\bcart\b/i.test(text) && !/add|remove|empty/i.test(text) && !CHECKOUT.test(text) && !b.closest("li, article");
-      });
-      if (!link) return { ok: true, opened: false };
-      setTimeout(() => link.click(), 50);   // may unload this page
+    // What's on the list right now. `empty` only if the page says so.
+    async listed() {
+      const human = humanNeeded();
+      if (human) return { needs: human };
+      const rows = listRows();
+      rememberBox(rows);
+      return { ok: true, count: rows.size, ids: [...rows.keys()], empty: !rows.size && looksEmpty(), debug: describe() };
+    },
+
+    // Click the nth thing that might open the list.
+    async openList({ n = 0 }) {
+      if (listRows().size) return { ok: true, opened: true };   // a click would close it
+      const opener = listOpeners()[n];
+      if (!opener) return { ok: true, opened: false };
+      setTimeout(() => press(opener), 50);   // may unload this page
       return { ok: true, opened: true };
+    },
+
+    // Remove one product using its row in the open list.
+    async remove({ id }) {
+      if (!listRow(id)) return { ok: true, found: false };
+      rememberBox(listRows());
+      return await takeOff(id) ? { ok: true, found: true, status: "removed", message: "Removed from your list" }
+        : stuck("Couldn't remove this from your list. Remove it there yourself.");
+    },
+
+    // Remove the first few things on the list, so progress can be shown.
+    async clearSome() {
+      const removed = [];
+      const rows = listRows();
+      rememberBox(rows);
+      for (const [id, row] of [...rows].slice(0, 3)) {
+        const name = rowName(row);
+        if (!await takeOff(id)) return { ...stuck(`Couldn't remove ${name}.`), removed };
+        removed.push(name);
+        await sleep(300);
+      }
+      return { ok: true, removed, left: listRows().size };
     },
 
     async describe() { return { ok: true, debug: describe() }; },
   };
 
+  let leaving = false;
   chrome.runtime.onMessage.addListener((msg, sender, respond) => {
+    // Once told to leave, stay silent so the next page answers instead.
+    if (msg.op === "leave" && sender.id === chrome.runtime.id) leaving = true;
+    if (leaving) return false;
     if (sender.id !== chrome.runtime.id || !Object.hasOwn(ops, msg.op)) return false;
     ops[msg.op](msg.args || {})
       .catch((e) => ({ error: `Couldn't read the store page: ${e.message}`, debug: describe() }))

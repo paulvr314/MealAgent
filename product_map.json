@@ -1,0 +1,162 @@
+{
+  "baby potatoes": {
+    "id": "00629307230011",
+    "product": "The Little Potato Co - Little Mini Red Potatoes, 454 Gram",
+    "query": "baby potatoes"
+  },
+  "bananas": {
+    "id": "4011",
+    "product": "Bananas - Yellow, Each, Fresh, Sold in Singles, 200 Gram",
+    "query": "bananas"
+  },
+  "bay leaves": {
+    "id": "00062639359546",
+    "product": "Western Family - Bay Leaves, 7 Gram",
+    "query": "bay leaves"
+  },
+  "beef broth": {
+    "id": "00062639329600",
+    "product": "Western Family - Beef Broth, 946 Millilitre",
+    "query": "beef broth"
+  },
+  "black beans": {
+    "id": "00062639355821",
+    "product": "Western Family - Black Beans, 398 Millilitre",
+    "query": "black beans"
+  },
+  "boneless skinless chicken thighs": {
+    "id": "00292624000003",
+    "product": "Save-On-Foods - Chicken Thighs Boneless and Skinless, Value Pack, 1.06 Kilogram",
+    "query": "boneless skinless chicken thighs"
+  },
+  "broccoli florets": {
+    "id": "00062639310042",
+    "product": "Western Family - Broccoli Cuts and Florets, 500 Gram",
+    "query": "broccoli florets"
+  },
+  "canned diced tomatoes": {
+    "id": "00062639177300",
+    "product": "Western Family - Diced Tomatoes In Juice, 796 Millilitre",
+    "query": "canned diced tomatoes"
+  },
+  "chicken thighs": {
+    "id": "00292518000003",
+    "product": "Save-On-Foods - Chicken Thighs Skin On & Bone In, Family Pack, 1.13 Kilogram",
+    "query": "chicken thighs"
+  },
+  "crumbled feta": {
+    "id": "00068200477787",
+    "product": "Cracker Barrel - Feta Crumbled Cheese, 180 Gram",
+    "query": "crumbled feta"
+  },
+  "dijon mustard": {
+    "id": "00062639354411",
+    "product": "Western Family - Prepared Dijon Mustard, 325 Millilitre",
+    "query": "dijon mustard"
+  },
+  "dried oregano": {
+    "id": "00062639355302",
+    "product": "Western Family - Oregano Leaves, 32 Gram",
+    "query": "dried oregano"
+  },
+  "eggs": {
+    "id": "00062639410124",
+    "product": "Western Family - Large White Eggs, 12 Each",
+    "query": "eggs"
+  },
+  "green beans": {
+    "id": "4066",
+    "product": "Beans - Green, Whole, Fresh, 1 Pound",
+    "query": "green beans"
+  },
+  "ground beef": {
+    "id": "00062639375195",
+    "product": "Western Canadian - Ground Beef, Fresh, 454 Gram",
+    "query": "ground beef"
+  },
+  "hummus": {
+    "id": "00062639204143",
+    "product": "Western Family - Original Hummus, 227 Gram",
+    "query": "hummus"
+  },
+  "kidney beans": {
+    "id": "00062639175177",
+    "product": "Western Family - Dark Red Kidney Beans, 398 Millilitre",
+    "query": "kidney beans"
+  },
+  "lemons": {
+    "id": "4053",
+    "product": "Lemons - Large, Fresh, 1 Each",
+    "query": "lemons"
+  },
+  "naan bread": {
+    "id": "00062639368081",
+    "product": "Sundar - Naan Original, 500 Gram",
+    "query": "naan bread"
+  },
+  "precooked udon noodles": {
+    "id": "00062639375881",
+    "product": "Western Family - Udon Noodles, Fresh, 200 Gram",
+    "query": "precooked udon noodles"
+  },
+  "roasted red peppers": {
+    "id": "00777465004514",
+    "product": "Scarpone's - Old Fashioned Fire Roasted Red Sweet Peppers, 340 Millilitre",
+    "query": "roasted red peppers"
+  },
+  "roasted unsalted cashews": {
+    "id": "406",
+    "product": "Cashews - Roasted, Bulk, 100 Gram",
+    "query": "roasted unsalted cashews"
+  },
+  "russet potatoes": {
+    "id": "4072",
+    "product": "Potatoes - Russet Potatoes Bulk, 320 Gram",
+    "query": "russet potatoes"
+  },
+  "shredded cheddar": {
+    "id": "00062639350789",
+    "product": "Western Family - Triple Cheddar Shredded Cheese Blend, 320 Gram",
+    "query": "shredded cheddar"
+  },
+  "shrimp": {
+    "id": "00062639353872",
+    "product": "Western Family - Raw Pacific White Shrimp - Large Peeled Deveined Tail Off, 340 Gram",
+    "query": "shrimp"
+  },
+  "sliced mushrooms": {
+    "id": "00062639374419",
+    "product": "Only Goodness - Sliced White Mushrooms, 227 Gram",
+    "query": "sliced mushrooms"
+  },
+  "smoked paprika": {
+    "id": "00066200001483",
+    "product": "Mccormick - Smoked Paprika, 40 Gram",
+    "query": "smoked paprika"
+  },
+  "smoked sausage": {
+    "id": "00063100604035",
+    "product": "Mitchells - Double Smoked Sausage, 500 Gram",
+    "query": "smoked sausage"
+  },
+  "sour cream": {
+    "id": "00068700008436",
+    "product": "Dairyland - 14% Sour Cream, 250 Millilitre",
+    "query": "sour cream"
+  },
+  "sweet potatoes": {
+    "id": "4091",
+    "product": "Potatoes - Sweet, Fresh, 477.5 Gram",
+    "query": "sweet potatoes"
+  },
+  "whole milk": {
+    "id": "00068700011009",
+    "product": "Dairyland - 3.25% Milk, 4 Litre",
+    "query": "whole milk"
+  },
+  "yoghurt": {
+    "id": "00056800098273",
+    "product": "Activia - Probiotic Yogurt Strawberry 2.9% M.F., 650 Gram",
+    "query": "yoghurt"
+  }
+}

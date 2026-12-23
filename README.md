@@ -55,8 +55,12 @@ Each week, on the **Shop** step:
 1. **Order these groceries** searches the store for each item, and Claude picks products and
    pack counts (one or two small paid calls).
 2. Check the choices. Swap products, change counts or untick items.
-3. **Fill my cart** adds them and opens your cart. Check it, choose a time and pay.
-4. Confirm the order in MealAgent to restock the pantry.
+3. **Fill my cart** first removes everything already on your Save-On list, then adds this
+   order and opens your cart. The removed items are named on the page.
+4. To change something, edit the order and click **Update my cart**. It adds, removes and
+   changes amounts only for the lines you edited. **Empty and refill** starts over.
+5. Check the cart in the Save-On window, choose a time and pay.
+6. Confirm the order in MealAgent to restock the pantry.
 
 Leave both windows open and visible while it works. It pauses for you if the store asks for a
 sign-in, a time slot or a check that you're human. It never opens checkout. Products that were

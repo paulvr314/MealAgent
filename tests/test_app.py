@@ -263,3 +263,21 @@ def test_confirmed_list_cannot_be_ordered(site, monkeypatch):
 def test_bad_order_edits_are_rejected(site, monkeypatch, body):
     start_order(site, monkeypatch)
     assert site.call("POST", "/api/order/line", body)[0] == 409
+
+
+def test_changes_after_filling_become_update_steps(site, monkeypatch):
+    start_order(site, monkeypatch)
+    todo = lambda state: [[(s["id"], s["count"]) for s in l["todo"]] for l in state["order"]["lines"]]
+    site.call("POST", "/api/order/cleared", {"removed": ["Old soup"]})
+    for name in ("beef", "sesame oil"):
+        state = site.call("POST", "/api/order/result", {"name": name, "status": "added"})[1]
+    assert todo(state) == [[], []] and state["order"]["removed"] == ["Old soup"]
+
+    site.call("POST", "/api/order/line", {"name": "beef", "count": 3})
+    state = site.call("POST", "/api/order/line", {"name": "sesame oil", "include": False})[1]
+    assert todo(state) == [[("111", 3)], [("222", 0)]]
+    state = site.call("POST", "/api/order/result", {"name": "sesame oil", "status": "removed"})[1]
+    assert todo(state) == [[("111", 3)], []]
+
+    state = site.call("POST", "/api/order/restart")[1]
+    assert state["order"]["cleared_at"] is None and todo(state) == [[("111", 3)], []]
