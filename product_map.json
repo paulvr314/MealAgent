@@ -2,7 +2,8 @@
   "baby potatoes": {
     "id": "00629307230011",
     "product": "The Little Potato Co - Little Mini Red Potatoes, 454 Gram",
-    "query": "baby potatoes"
+    "query": "baby potatoes",
+    "price": "$4.00"
   },
   "bananas": {
     "id": "4011",
@@ -25,13 +26,14 @@
   "black beans": {
     "id": "00062639355821",
     "product": "Western Family - Black Beans, 398 Millilitre",
-    "query": "black beans"
+    "query": "black beans",
+    "price": "$1.99"
   },
   "boneless skinless chicken thighs": {
-    "id": "00292624000003",
-    "product": "Save-On-Foods - Chicken Thighs Boneless and Skinless, Value Pack, 1.06 Kilogram",
+    "id": "00217931000003",
+    "product": "Save-On-Foods - Achari Bone In Skinless Chicken Thigh, 900 Gram",
     "query": "boneless skinless chicken thighs",
-    "price": "$25.22"
+    "price": "$11.89"
   },
   "broccoli florets": {
     "id": "00062639310042",
@@ -55,6 +57,12 @@
     "product": "Save-On-Foods - Chicken Thighs Skin On & Bone In, Family Pack, 1.13 Kilogram",
     "query": "chicken thighs",
     "price": "$17.41"
+  },
+  "coconut milk": {
+    "id": "00062639292973",
+    "product": "Western Family - Premium Coconut Milk, 400 Millilitre",
+    "query": "coconut milk",
+    "price": "$1.99"
   },
   "crumbled feta": {
     "id": "00068200477787",
@@ -155,7 +163,8 @@
   "shrimp": {
     "id": "00062639353872",
     "product": "Western Family - Raw Pacific White Shrimp - Large Peeled Deveined Tail Off, 340 Gram",
-    "query": "shrimp"
+    "query": "shrimp",
+    "price": "$15.00"
   },
   "sliced mushrooms": {
     "id": "00062639374419",
@@ -171,7 +180,8 @@
   "smoked sausage": {
     "id": "00063100604035",
     "product": "Mitchells - Double Smoked Sausage, 500 Gram",
-    "query": "smoked sausage"
+    "query": "smoked sausage",
+    "price": "$11.49"
   },
   "sour cream": {
     "id": "00068700008436",
@@ -182,7 +192,8 @@
   "sweet potatoes": {
     "id": "4091",
     "product": "Potatoes - Sweet, Fresh, 477.5 Gram",
-    "query": "sweet potatoes"
+    "query": "sweet potatoes",
+    "price": "$3.67"
   },
   "whole milk": {
     "id": "00068700011009",
