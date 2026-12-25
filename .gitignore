@@ -18,3 +18,14 @@ order_debug.json
 
 # One-off copies made before a file's format changed
 *.backup.json
+
+# Your own answers, pantry and history. Never share these.
+profile.json
+pantry.json
+feedback.json
+product_map.json
+!starter/*.json
+
+# Installer build
+/build/
+/dist/

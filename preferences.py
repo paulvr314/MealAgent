@@ -15,15 +15,16 @@ list, the checks and the history know what was asked for.
 import json
 import math
 import re
-from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 import pantry
 from errors import MealAgentError
 from jsonio import write_json
+from paths import CODE_DIR, DATA_DIR
 
-PROFILE_FILE = Path(__file__).parent / "profile.json"
+PROFILE_FILE = DATA_DIR / "profile.json"
+EXAMPLE_FILE = CODE_DIR / "starter" / "profile.json"
 
 MAX_DAYS = 28
 MAX_MEALS = 20
@@ -127,11 +128,20 @@ def load() -> Profile:
         raise MealAgentError(f"{PROFILE_FILE.name} isn't readable. {_explain(e)}") from e
 
 
-def save(answers) -> Profile:
+def example() -> Profile:
+    """Filled-in answers that show a new user how it's done."""
+    return Profile.model_validate_json(EXAMPLE_FILE.read_text(encoding="utf-8"))
+
+
+def check(answers) -> Profile:
     try:
-        profile = Profile.model_validate(answers)
+        return Profile.model_validate(answers)
     except ValidationError as e:
         raise MealAgentError(_explain(e)) from e
+
+
+def save(answers) -> Profile:
+    profile = check(answers)
     write_json(PROFILE_FILE, profile.model_dump(mode="json"))
     return profile
 

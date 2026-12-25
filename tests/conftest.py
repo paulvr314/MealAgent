@@ -9,6 +9,7 @@ import pytest
 import order
 import pantry
 import pantry_snapshot
+import paths
 import preferences
 import shopping_list
 
@@ -20,6 +21,13 @@ PANTRY = {
     "frozen edamame": {"status": "out",  "category": "frozen"},
     "rice":           {"status": "have", "category": "dry goods"},
 }
+
+
+@pytest.fixture(autouse=True)
+def fake_key(tmp_path, monkeypatch):
+    """No test may use the real API key or write the real .env."""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test-key")
+    monkeypatch.setattr(paths, "ENV_FILE", tmp_path / ".env")
 
 
 @pytest.fixture

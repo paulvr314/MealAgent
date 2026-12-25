@@ -16,13 +16,27 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
-Create a `.env` file in the project root:
+Then run `python app.py`. The first time, a welcome page asks for your API key (saved in
+`.env`), the basics and what's in your kitchen. Preferences start filled in with an example.
 
-```
-ANTHROPIC_API_KEY=sk-ant-...
+## Giving it to someone else
+
+```powershell
+pip install -r requirements-build.txt
+winget install JRSoftware.InnoSetup --scope user
+python installer/build.py      # makes dist/MealAgent-Setup.exe
 ```
 
-Then open the browser UI and answer the questions on the **Preferences** tab.
+Send them `dist/MealAgent-Setup.exe` and `installer/Read me first.txt`, plus an API key of
+their own with a spending limit. They don't need Python. For an update, raise `VERSION` in
+`paths.py`, build again and send the new installer; their data is kept.
+
+The installed app keeps its data in `%LOCALAPPDATA%\MealAgent`, with a `mealagent.log` for
+problems. To see the first run yourself, set `MEALAGENT_DATA` to an empty folder and run
+`python app.py`.
+
+Your own `profile.json`, `pantry.json`, `feedback.json` and `product_map.json` aren't in git
+any more, but older commits still hold them, so don't share the repository.
 
 ## Browser UI
 
@@ -42,7 +56,7 @@ Everything below, on one page with four tabs:
 
 It uses the same files as the commands, so you can mix the two freely. Only this computer
 can reach it; use "Copy list" to take the shopping list with you. Options: `--port`,
-`--no-browser`.
+`--no-browser`. It opens in Chrome if that's installed, because the cart extension needs it.
 
 ## Filling a cart at Save-On-Foods
 

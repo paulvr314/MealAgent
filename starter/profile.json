@@ -1,0 +1,30 @@
+{
+  "days": 7,
+  "about": "I sort out breakfast myself and eat out a few times a week, so only plan the meals below.\n\nI mildly prefer to skip prep work such as chopping, mincing and grating: baby carrots, jarred minced garlic, bagged or pre-cut vegetables, and canned or frozen where they work as well. I also like few dishes, so one-pot and sheet-pan meals are ideal. Exceptions to both are fine.",
+  "restrictions": "",
+  "targets": "Balanced meals with enough protein and iron, and a reasonable amount of fruit and vegetables.",
+  "budget": null,
+  "meal_types": [
+    {
+      "name": "Meal prep",
+      "count": 2,
+      "servings": 4,
+      "style": "A large batch eaten as lunches and dinners over several days. These can be more complex to cook.",
+      "needs": "Filling enough to be a whole meal, with about 30 grams of protein per serving.",
+      "price": "",
+      "examples": "Chili: ground beef, black beans, kidney beans, diced tomatoes, frozen corn, with rice or pasta. A mainstay, about every 3 weeks.\nChicken curry: thighs and vegetables in broth, coconut milk or Japanese curry cubes.\nTacos or burritos: flour tortillas, salsa verde, seasoned ground beef or leftover chicken, frozen corn, optional rice.\nPasta with a simple tomato sauce, meat on the side.\nSheet pan salmon with potatoes and vegetables."
+    },
+    {
+      "name": "Quick meals",
+      "count": 1,
+      "servings": 2,
+      "style": "One-off meals that I can make quickly and that are essentially one new ingredient plus staples or reused items. I am okay if this is just really simple.",
+      "needs": "",
+      "price": "within $7 a serving",
+      "examples": "Frozen dumplings with some vegetable that is either a staple or a leftover from another meal\nQuesadillas, making use of cheese from a larger meal\nNaan pizzas, making use of naan bought as a snack"
+    }
+  ],
+  "always_buy": [],
+  "snacks": "Naan bread, hummus, yoghurt with frozen blueberries or mango, bananas.\nNow and then: barbecue rice crackers, corn thins, good sourdough with hummus, smoothies, cucumbers or pickles (must be crunchy).",
+  "snack_amount": "About four snacks in total. Should be a mix of carbs, fats, and fresh or frozen fruit."
+}

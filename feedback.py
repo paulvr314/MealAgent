@@ -39,8 +39,9 @@ from pathlib import Path
 
 from errors import MealAgentError
 from jsonio import write_json
+from paths import DATA_DIR
 
-BASE = Path(__file__).parent
+BASE = DATA_DIR
 MEAL_PLAN_FILE = BASE / "meal_plan.json"
 FEEDBACK_FILE = BASE / "feedback.json"
 DEFAULT_DAYS = 7  # orders from before the length was recorded were for a week

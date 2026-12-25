@@ -25,6 +25,8 @@ p { margin: 0 0 12px; }
 .top { background: var(--card); border-bottom: 1px solid var(--line); }
 .top-row { display: flex; align-items: center; gap: 28px; flex-wrap: wrap; }
 .brand { font-weight: 700; color: var(--accent); padding: 12px 0; }
+#quit { margin-left: auto; }
+code { overflow-wrap: anywhere; }
 nav { display: flex; gap: 4px; }
 nav button { border: 0; border-bottom: 3px solid transparent; border-radius: 0; background: none; padding: 13px 12px 10px; color: var(--muted); }
 nav button[aria-current] { color: var(--ink); border-color: var(--accent); font-weight: 600; }

@@ -21,21 +21,19 @@ import json
 import re
 import sys
 from datetime import date
-from pathlib import Path
 from typing import Literal
 
 import anthropic
-from dotenv import load_dotenv
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
+import api_key
 import feedback
 import pantry
 import pantry_snapshot
 import preferences
 from errors import MealAgentError
 from jsonio import write_json
-
-load_dotenv()
+from paths import CODE_DIR, DATA_DIR
 
 # These two only think when asked; every other model on offer does by default.
 THINKING = {
@@ -143,10 +141,10 @@ def build_output_format(meal_types: list[str] | None = None) -> dict:
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
-BASE = Path(__file__).parent
+BASE = DATA_DIR
 
 def read_text(filename: str) -> str | None:
-    p = BASE / filename
+    p = CODE_DIR / filename
     if not p.exists():
         return None
     return p.read_text(encoding="utf-8")
@@ -364,7 +362,7 @@ def generate_plan(brief: dict | None = None, *, force: bool = False, client=None
         brief, profile, pantry_snapshot.generate_snapshot(),
         feedback.load_feedback(feedback.FEEDBACK_FILE), order.known_products())
 
-    client = client or anthropic.Anthropic()
+    client = client or api_key.client()
     print("Calling Claude API…")
 
     response = ask(

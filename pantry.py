@@ -21,8 +21,10 @@ from pathlib import Path
 
 from errors import MealAgentError
 from jsonio import write_json
+from paths import CODE_DIR, DATA_DIR
 
-PANTRY_FILE = Path(__file__).parent / "pantry.json"
+PANTRY_FILE = DATA_DIR / "pantry.json"
+STARTER_FILE = CODE_DIR / "starter" / "pantry.json"
 
 KNOWN_CATEGORIES = {
     "oils", "vinegars", "sauces", "dry goods", "baking", "spices", "frozen"
@@ -142,6 +144,21 @@ def add_item(item: str, category: str | None = None) -> tuple[str, str]:
     pantry[name] = {"status": "have", "category": category}
     save_pantry(pantry)
     return name, category
+
+
+def start(in_stock: Iterable[str]) -> None:
+    """Fill an empty pantry with the common staples, marking what's in stock."""
+    if load_pantry():
+        return
+    have = {normalize(name) for name in in_stock}
+    save_pantry({
+        name: {"status": "have" if name in have else "out", "category": category}
+        for category, names in common_staples().items() for name in names})
+
+
+def common_staples() -> dict[str, list[str]]:
+    """Category to staple names, for a new user's pantry."""
+    return json.loads(STARTER_FILE.read_text(encoding="utf-8"))
 
 
 def remove_item(item: str) -> str:

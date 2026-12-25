@@ -15,6 +15,9 @@ const openMeals = new Set();
 let prefs = null;                // unsaved Preferences answers, null = none
 let ask = null;                  // the next order's form, null = usual order
 let askOpen = false;
+let welcome = null;              // answers on the first-run page
+let keyDraft = "";
+let closed = false;              // the user quit MealAgent
 
 const answers = () => prefs || state.profile;
 
@@ -68,7 +71,7 @@ async function request(path, body) {
       body: JSON.stringify(body),
     });
   } catch {
-    throw new Error("Can't reach MealAgent. Is app.py still running?");
+    throw new Error("MealAgent isn't running. Open it again, then reload this page.");
   }
   const data = await res.json();
   if (!res.ok) throw new Error(data.error);
@@ -76,7 +79,7 @@ async function request(path, body) {
 }
 
 async function refresh() {
-  if (busy || job) return;       // a running order keeps state up to date itself
+  if (busy || job || closed) return;       // a running order keeps state up to date itself
   try {
     const fresh = await request("/api/state");
     if (busy || job) return;     // an action started meanwhile; its answer is newer
@@ -112,6 +115,11 @@ async function act(path, body, done) {
   render();
   if (!ok) refresh();            // the page may have been out of date
   return ok;
+}
+
+async function quit() {
+  if (prefs && !confirm("You have unsaved changes in Preferences. Close anyway?")) return;
+  if (await act("/api/quit")) { closed = true; render(); }
 }
 
 async function generate() {
@@ -332,7 +340,8 @@ function jobCard() {
     h("strong", null, "Set up the Chrome extension first"),
     h("ol", null,
       h("li", null, "In Chrome, open chrome://extensions and turn on Developer mode (top right)."),
-      h("li", null, "Click “Load unpacked” and choose the extension folder inside your MealAgent folder."),
+      h("li", null, "Click “Load unpacked” and choose this folder. You can paste its location into the box at the bottom of the window:",
+        h("div", { class: "row" }, h("code", null, state.extension_dir), copyButton("Copy location", state.extension_dir))),
       h("li", null, "Reload this page in Chrome, at http://127.0.0.1:8765.")));
   if (jobError) return h("div", { class: "note bad", role: "alert" }, jobError);
   return null;
@@ -386,7 +395,7 @@ function orderCard() {
   if (!order) return h("section", { class: "card" },
     h("h2", null, "Fill a cart at Save-On-Foods"),
     h("p", { class: "muted" }, "Finds each item, lets you check the choices, then fills your cart. You check out and pay yourself. Each cart makes one or two small paid Claude calls, using " + modelName(state.profile.matching_model) + "."),
-    jobCard(), h("div", { class: "row" }, start("Find these groceries", "primary"), check));
+    untested(), jobCard(), h("div", { class: "row" }, start("Find these groceries", "primary"), check));
 
   const chosen = order.lines.filter((l) => l.include && l.choice);
   const changes = order.lines.filter((l) => l.todo.length > 0);
@@ -424,6 +433,10 @@ function orderCard() {
     missing.length > 0 && !job && h("div", { class: "note warn" }, `Not found: ${missing.map((l) => l.name).join(", ")}. Add ${missing.length === 1 ? "it" : "these"} yourself.`),
     h("ul", { class: "items" }, lines.map(orderLine)));
 }
+
+const untested = () => h("p", { class: "note warn" },
+  "This part is new and hasn't been tested much, so it might not work. Check the cart carefully before you pay. " +
+  "If it gets stuck, use “Copy list” and shop as usual.");
 
 // ---- this order -------------------------------------------------------------
 
@@ -485,9 +498,9 @@ function askForm() {
     },
   });
   return [
-    !state.profile_saved && h("div", { class: "note warn" },
-      "You haven't filled in your preferences yet, so this would be a generic plan. ",
-      button("Fill them in", () => { tab = "preferences"; render(); }, "compact")),
+    !state.orders.length && exampleFields().length > 0 && h("div", { class: "note warn" },
+      "Some of your preferences are still the examples. Your plan will be better with your own. ",
+      button("Edit them", () => { tab = "preferences"; render(); }, "compact")),
     h("div", { class: "fields" },
       h("label", { class: "field" }, h("span", null, "How many days should it last?"),
         number(now.days, 1, 28, "ask-days", "Days", (n) => { ask = usualOrder(n); })),
@@ -500,8 +513,9 @@ function askForm() {
         placeholder: "e.g. use up the sour cream, a friend is over on Friday, no fish this time",
         oninput: (e) => { ask = { ...(ask || now), note: e.target.value }; } })),
     h("div", { class: "row" },
-      button("Generate plan", generate, "primary", { disabled: busy || generating || Boolean(prefs), "data-key": "generate" }),
-      h("span", { class: "muted small" }, prefs ? "Save or discard your changes in Preferences first."
+      button("Generate plan", generate, "primary", { disabled: busy || generating || Boolean(prefs) || !state.has_key, "data-key": "generate" }),
+      h("span", { class: "muted small" }, !state.has_key ? "Add your Claude API key in Preferences first."
+        : prefs ? "Save or discard your changes in Preferences first."
         : `Makes one paid Claude call, using ${modelName(profile.planning_model)}.`)),
   ];
 }
@@ -703,6 +717,88 @@ function feedbackStep() {
 
 const modelName = (id) => state.models.find((m) => m.id === id).name;
 
+// ---- first run and API key --------------------------------------------------
+
+// Which written answers are still word for word the example ones.
+function exampleFields() {
+  const mine = state.profile, example = state.example;
+  const same = [["about", "Overall preferences"], ["targets", "Daily targets"], ["snacks", "Example snacks"]]
+    .filter(([k]) => mine[k] && mine[k] === example[k]).map(([, label]) => label);
+  const meals = mine.meal_types.some((t) => t.examples && example.meal_types.some((e) => e.examples === t.examples));
+  return meals ? [...same, "Example meals"] : same;
+}
+
+function copyButton(label, text) {
+  return button(label, async () => {
+    try { await navigator.clipboard.writeText(text); toast("Copied"); }
+    catch { toast("Couldn't copy. Select the text and press Ctrl+C.", true); }
+  }, "compact");
+}
+
+function keyForm() {
+  const save = async (e) => {
+    e.preventDefault();
+    if (await act("/api/key", { key: keyDraft }, "Connected to Claude")) { keyDraft = ""; render(); }
+  };
+  return h("form", { onsubmit: save },
+    h("label", { class: "field" }, h("span", null, state.has_key ? "Replace the key" : "Paste your Claude API key"),
+      h("span", { class: "muted small" }, "It starts with sk-ant-. It's saved on this computer and sent only to Claude."),
+      h("input", { type: "password", autocomplete: "off", value: keyDraft, disabled: busy, "data-key": "api-key",
+        oninput: (e) => { keyDraft = e.target.value; } })),
+    h("button", { type: "submit", disabled: busy }, busy ? "Checking…" : "Check and save key"));
+}
+
+function welcomeView() {
+  welcome ||= { profile: structuredClone(state.example), have: new Set() };
+  const p = welcome.profile;
+  const number = (label, at, key, min, max, name, props) => h("label", { class: "field" }, h("span", null, label),
+    h("input", { type: "number", min, max, value: at[key], disabled: busy, "data-key": name, ...props,
+      oninput: (e) => { at[key] = e.target.value === "" ? null : Number(e.target.value); } }));
+  const staples = Object.keys(state.pantry).length ? {} : state.common_staples;
+  const finish = async () => {
+    if (!state.has_key && !confirm("You haven't added a Claude API key, so you can't make a plan yet. Finish anyway?")) return;
+    if (await act("/api/setup", { profile: p, in_stock: [...welcome.have] }, "You're set up")) {
+      welcome = null;
+      tab = "preferences";
+      render();
+      window.scrollTo(0, 0);
+    }
+  };
+  return [
+    h("div", { class: "head" }, h("div", null, h("h1", null, "Welcome to MealAgent"),
+      h("div", { class: "muted" }, "It plans your meals, writes the grocery list, and learns from what you liked. This takes about five minutes, and you can change everything later."))),
+    h("section", { class: "card" }, h("h2", null, "1. Connect to Claude"),
+      h("p", { class: "muted small" }, "Claude is the AI that writes your plans. A week's plan cost about 17 cents in testing, charged to the account the key belongs to."),
+      state.has_key ? h("p", null, "✓ Connected") : keyForm()),
+    h("section", { class: "card" }, h("h2", null, "2. The basics"),
+      h("label", { class: "field" }, h("span", null, "Allergies and foods you can't have"),
+        h("span", { class: "muted small" }, "Applies to every meal and snack. Claude can make mistakes, so check labels for anything serious."),
+        h("textarea", { class: "short", value: p.restrictions, maxlength: 4000, disabled: busy, "data-key": "w-restrictions",
+          placeholder: "e.g. peanut allergy, vegetarian, no pork. Leave blank if there are none.",
+          oninput: (e) => { p.restrictions = e.target.value; } })),
+      h("div", { class: "fields" },
+        number("How many days should a grocery order last?", p, "days", 1, 28, "w-days"),
+        number("Budget for that order in $ (optional)", p, "budget", 1, 10000, "w-budget", { step: "any" })),
+      h("p", { class: "muted small" }, "One serving is one meal for one person. These numbers suit one person for a week, so for two people, double the servings."),
+      p.meal_types.map((t, i) => h("div", { class: "fields" },
+        number(`${t.name}: how many different meals?`, t, "count", 0, 14, `w-count-${i}`),
+        number(`${t.name}: servings of each`, t, "servings", 1, 12, `w-servings-${i}`)))),
+    Object.keys(staples).length > 0 && h("section", { class: "card" }, h("h2", null, "3. What's in your kitchen?"),
+      h("p", { class: "muted small" }, "Click everything you have. MealAgent won't buy these until you mark them as out."),
+      Object.entries(staples).map(([category, names]) => h("div", { class: "field" },
+        h("span", null, category[0].toUpperCase() + category.slice(1)),
+        h("div", { class: "chips" }, names.map((name) => {
+          const have = welcome.have.has(name);
+          return h("span", { class: "chip " + (have ? "have" : "out") }, h("button", {
+            type: "button", class: "toggle", "data-key": "w-" + name, "aria-pressed": String(have), disabled: busy,
+            onclick: () => { have ? welcome.have.delete(name) : welcome.have.add(name); render(); },
+          }, `${have ? "✓ " : ""}${name}`));
+        }))))),
+    h("div", { class: "row" }, button("Finish setup", finish, "primary", { "data-key": "w-finish" }),
+      h("span", { class: "muted small" }, "Next you'll see your preferences, filled in with an example to edit.")),
+  ];
+}
+
 // ---- preferences -----------------------------------------------------------
 
 function preferencesView() {
@@ -773,6 +869,10 @@ function preferencesView() {
       h("div", null, h("h1", null, "Preferences"),
         h("div", { class: "muted small" }, "Used for every order. Only the numbers are required, but more detail gives better plans.")),
       actions()),
+    !state.orders.length && exampleFields().length > 0 && h("div", { class: "note" },
+      h("strong", null, "These are example answers"),
+      h("p", null, `They show how much detail helps. Change them to suit you, especially if something doesn't fit your allergies or diet. Still the example: ${exampleFields().join(", ")}.`),
+      button("Plan my first order", () => { tab = "order"; render(); }, "compact", { disabled: Boolean(prefs) })),
     state.generating && h("div", { class: "note" }, "A plan is being generated. You can edit these when it's done."),
     h("section", { class: "card" }, h("h2", null, "About you"),
       h("div", { class: "fields" },
@@ -795,6 +895,9 @@ function preferencesView() {
           { disabled: locked, "data-key": "add-always" }))),
       text(top, "snacks", "p-snacks", "Example snacks", "Shows your taste. Not everything here is bought each time.", null),
       text(top, "snack_amount", "p-snack-amount", "How much to get, and price range", null, "e.g. four or five snacks, about $25 in total")),
+    h("section", { class: "card" }, h("h2", null, "Claude API key"),
+      h("p", { class: "muted small" }, state.has_key ? "✓ A key is saved on this computer." : "Add a key to make plans."),
+      state.has_key ? h("details", { open: keyDraft !== "" }, h("summary", { "data-key": "key-open" }, "Use a different key"), keyForm()) : keyForm()),
     h("section", { class: "card" }, h("h2", null, "Claude models"),
       h("p", { class: "muted small" }, "Prices are per million tokens, which are pieces of words. In testing, a 7-day plan cost about $0.17 on Opus 5.6, $0.13 on Sonnet 5.5, $0.08 on Sonnet 5.6 and $0.01 on Haiku 5.5."),
       h("div", { class: "fields" },
@@ -892,19 +995,27 @@ function render() {
   const key = active && active.dataset ? active.dataset.key : null;
   const caret = active && (active.tagName === "TEXTAREA" || active.type === "text") ? active.selectionStart : null;
 
-  document.getElementById("tabs").replaceChildren(...TABS.map(([id, label]) => h("button", {
+  const welcoming = state && !state.profile_saved;
+  document.getElementById("quit").replaceChildren(...(state && !closed
+    ? [button("Close MealAgent", quit, "compact", { "data-key": "quit" })] : []));
+  document.getElementById("tabs").replaceChildren(...(welcoming || closed ? [] : TABS).map(([id, label]) => h("button", {
     type: "button", "data-key": "tab-" + id, "aria-current": id === tab ? "page" : null,
     onclick: () => { tab = id; step = null; render(); },
   }, label)));
 
   const main = document.getElementById("main");
+  if (closed) {
+    main.replaceChildren(h("h1", null, "MealAgent is closed"), h("p", null, "You can close this tab. Open MealAgent from its icon when you need it again."));
+    return;
+  }
   if (!state) {
     main.replaceChildren(loadError
       ? h("div", { class: "note bad", role: "alert" }, loadError)
       : h("p", { class: "muted" }, "Loading…"));
     return;
   }
-  const view = { order: orderView, preferences: preferencesView, pantry: pantryView, history: historyView }[tab]();
+  const view = welcoming ? welcomeView()
+    : { order: orderView, preferences: preferencesView, pantry: pantryView, history: historyView }[tab]();
   main.replaceChildren(...[view].flat(Infinity).filter(Boolean));
 
   if (key) {

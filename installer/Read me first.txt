@@ -1,0 +1,30 @@
+MEALAGENT
+
+MealAgent plans your meals, writes your grocery list and learns from what you
+liked. It runs on your own Windows computer.
+
+INSTALL IT
+1. Open MealAgent-Setup.exe.
+2. Windows may say "Windows protected your PC", because this is a homemade app.
+   Click "More info", then "Run anyway".
+3. MealAgent opens in your browser. Paste the key you were given (it starts
+   with sk-ant-), answer a few questions and click "Finish setup".
+
+Treat the key like a password and don't share it.
+
+USE IT
+Open MealAgent from its desktop icon. The page walks you through each order:
+plan, shop, confirm, then say what you thought.
+"Copy list" copies your grocery list so you can paste it anywhere.
+When you're done, click "Close MealAgent" at the top right.
+
+OPTIONAL: FILL A CART AT SAVE-ON-FOODS
+This needs Google Chrome. On the Shop step, click "Test connection" and follow
+the steps. It's new and hasn't been tested much, so it might not work. Check the
+cart carefully. MealAgent never checks out or pays.
+
+ALLERGIES
+The plans are written by AI, which makes mistakes. Always check labels.
+
+UPDATES
+Run the newer MealAgent-Setup.exe. Your answers and history are kept.

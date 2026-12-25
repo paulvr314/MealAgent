@@ -32,16 +32,17 @@ from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
-import anthropic
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+import api_key
 import meal_planner
 import pantry
 import preferences
 from errors import MealAgentError
 from jsonio import write_json
+from paths import DATA_DIR
 
-BASE = Path(__file__).parent
+BASE = DATA_DIR
 ORDER_FILE = BASE / "order.json"
 PRODUCT_MAP_FILE = BASE / "product_map.json"
 DEBUG_FILE = BASE / "order_debug.json"
@@ -348,7 +349,7 @@ def ask_claude(lines: list[dict], client=None, restrictions: str = "",
             for n, c in enumerate(line["candidates"])) or "  (the search found nothing)"
         blocks.append(f"Line {i}: {line['name']} — {amount}\n{products}")
 
-    client = client or anthropic.Anthropic()
+    client = client or api_key.client()
     response = meal_planner.ask(
         client,
         model=model,

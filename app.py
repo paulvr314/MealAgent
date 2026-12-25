@@ -17,11 +17,15 @@ Two rules this file must keep:
 """
 
 import argparse
+import ctypes
+import http.client
 import json
 import os
+import subprocess
 import sys
 import threading
 import traceback
+import urllib.request
 import webbrowser
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -30,15 +34,17 @@ from pathlib import Path
 import anthropic
 from pydantic import ValidationError
 
+import api_key
 import feedback
 import meal_planner
 import order
 import pantry
+import paths
 import preferences
 import shopping_list
 from errors import MealAgentError
 
-UI_DIR = Path(__file__).parent / "ui"
+UI_DIR = paths.CODE_DIR / "ui"
 STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
@@ -123,6 +129,10 @@ def build_state() -> dict:
         "models": [{"id": id, "name": name, "input": cost_in, "output": cost_out}
                    for id, (name, cost_in, cost_out) in preferences.MODELS.items()],
         "profile_saved": preferences.PROFILE_FILE.exists(),
+        "example": preferences.example().model_dump(mode="json"),
+        "common_staples": pantry.common_staples(),
+        "has_key": api_key.exists(),
+        "extension_dir": str(paths.CODE_DIR / "extension"),
         "generating": Generation.running,
         "generation_error": Generation.error,
         "order": order.view(current_list),
@@ -161,7 +171,7 @@ def _error_from(work, what: str) -> str | None:
     except anthropic.APIConnectionError:
         return "Couldn't reach the Claude API. Check your internet connection."
     except anthropic.AuthenticationError:
-        return "The Claude API rejected the key. Check ANTHROPIC_API_KEY in .env."
+        return "The Claude API rejected the key. Replace it on the Preferences tab."
     except Exception as e:  # the page must hear about any failure
         traceback.print_exc()
         return f"{what} failed: {e}"
@@ -220,6 +230,28 @@ def do_feedback(body: dict) -> None:
 def do_preferences(body: dict) -> None:
     _require_idle()
     preferences.save(body.get("profile"))
+
+
+def do_setup(body: dict) -> None:
+    """Finish the welcome page. The profile goes last: it ends the welcome."""
+    _require_idle()
+    if preferences.PROFILE_FILE.exists():
+        raise MealAgentError("MealAgent is already set up. Use the Preferences tab.")
+    in_stock = body.get("in_stock")
+    if not isinstance(in_stock, list) or not all(isinstance(n, str) for n in in_stock):
+        raise MealAgentError("'in_stock' must be a list of names.")
+    preferences.check(body.get("profile"))
+    pantry.start(in_stock)
+    preferences.save(body.get("profile"))
+
+
+def do_key(body: dict) -> None:
+    _require_idle()
+    api_key.save(body["key"])
+
+
+def do_quit(body: dict) -> None:
+    _require_idle()  # a paid call would be lost
 
 
 def do_pantry_set(body: dict) -> None:
@@ -300,7 +332,15 @@ def do_order_debug(body: dict) -> None:
     order.save_debug(body)
 
 
+# Slow checks that run before the lock is taken, and may tidy the body.
+BEFORE = {
+    "/api/key": lambda body: {"key": api_key.check(body.get("key"))},
+}
+
 ACTIONS = {
+    "/api/setup": do_setup,
+    "/api/key": do_key,
+    "/api/quit": do_quit,
     "/api/order/match": do_order_match,
     "/api/order/line": do_order_line,
     "/api/order/result": do_order_result,
@@ -358,20 +398,28 @@ class Handler(BaseHTTPRequestHandler):
             body = None
         if not isinstance(body, dict):
             return self._json(400, {"error": "Expected a JSON object."})
-        self._respond_with_state(lambda: action(body))
+        done = self._respond_with_state(action, body, BEFORE.get(self.path))
+        if done and self.path == "/api/quit":
+            # shutdown() waits for serve_forever, so it needs its own thread.
+            threading.Thread(target=self.server.shutdown).start()
 
-    def _respond_with_state(self, action=None) -> None:
+    def _respond_with_state(self, action=None, body=None, before=None) -> bool:
         try:
+            if before:
+                body = before(body)
             with _lock:
                 if action:
-                    action()
+                    action(body)
                 state = build_state()
         except MealAgentError as e:
-            return self._json(409, {"error": str(e)})
+            self._json(409, {"error": str(e)})
+            return False
         except Exception as e:
             traceback.print_exc()
-            return self._json(500, {"error": f"Something went wrong: {e}"})
+            self._json(500, {"error": f"Something went wrong: {e}"})
+            return False
         self._json(200, state)
+        return True
 
     # Any website can send requests to 127.0.0.1 from the user's browser.
     # The Host check stops DNS rebinding; the Origin check (plus requiring
@@ -413,6 +461,48 @@ class Server(ThreadingHTTPServer):
     allow_reuse_address = os.name != "nt"
 
 
+def _chrome() -> str | None:
+    """Chrome's path on Windows. The cart extension only works there."""
+    if sys.platform != "win32":
+        return None
+    import winreg
+    for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        try:
+            path = winreg.QueryValue(
+                root, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe")
+        except OSError:
+            continue
+        if path and Path(path).exists():
+            return path
+    return None
+
+
+def open_page(url: str) -> None:
+    chrome = _chrome()
+    if chrome:
+        try:
+            subprocess.Popen([chrome, url])
+            return
+        except OSError:
+            pass  # fall back to the default browser
+    webbrowser.open(url)
+
+
+def _already_running(url: str) -> bool:
+    try:
+        with urllib.request.urlopen(url, timeout=3) as page:
+            return b"<title>MealAgent</title>" in page.read(5000)
+    except (OSError, http.client.HTTPException):
+        return False
+
+
+def _fail(message: str) -> None:
+    print(f"[error] {message}")
+    if paths.FROZEN:  # there's no terminal to read it in
+        ctypes.windll.user32.MessageBoxW(None, message, "MealAgent", 0x10)
+    sys.exit(1)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         prog="app.py", description="Open the MealAgent UI in your browser.")
@@ -420,6 +510,11 @@ def main() -> None:
     parser.add_argument("--no-browser", action="store_true",
                         help="Don't open a browser tab")
     args = parser.parse_args()
+
+    if sys.stdout is None or sys.stderr is None:  # the installed app has no terminal
+        sys.stdout = sys.stderr = open(
+            paths.DATA_DIR / "mealagent.log", "a", encoding="utf-8", buffering=1)
+        print(f"\n--- {datetime.now():%Y-%m-%d %H:%M} MealAgent {paths.VERSION}")
 
     # A legacy Windows code page must not turn a log line into a failed plan.
     for stream in (sys.stdout, sys.stderr):
@@ -429,14 +524,17 @@ def main() -> None:
     try:
         server = Server(("127.0.0.1", args.port), Handler)
     except OSError as e:
-        print(f"[error] Can't use port {args.port}: {e}\n"
-              f"        If MealAgent is already running, open {url}. "
-              "Otherwise try --port.")
-        sys.exit(1)
+        if _already_running(url):
+            print(f"MealAgent is already running at {url}")
+            if not args.no_browser:
+                open_page(url)
+            return
+        _fail(f"MealAgent can't start because another program is using port {args.port}. "
+              f"Restart your computer and try again.\n\n({e})")
 
     print(f"MealAgent is running at {url}  (Ctrl-C to stop)")
     if not args.no_browser:
-        webbrowser.open(url)
+        open_page(url)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

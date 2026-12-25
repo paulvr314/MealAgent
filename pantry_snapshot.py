@@ -24,12 +24,11 @@ run on its own:
 Output file: pantry_snapshot.json (same directory as this script).
 """
 
-from pathlib import Path
-
 from jsonio import write_json
 from pantry import load_pantry
+from paths import DATA_DIR
 
-SNAPSHOT_FILE = Path(__file__).parent / "pantry_snapshot.json"
+SNAPSHOT_FILE = DATA_DIR / "pantry_snapshot.json"
 
 
 def _group(items: list[tuple[str, str]]) -> dict[str, list[str]]:

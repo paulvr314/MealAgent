@@ -43,8 +43,9 @@ from pathlib import Path
 import pantry
 from errors import MealAgentError
 from jsonio import write_json
+from paths import DATA_DIR
 
-BASE = Path(__file__).parent
+BASE = DATA_DIR
 MEAL_PLAN_FILE = BASE / "meal_plan.json"
 SHOPPING_LIST_FILE = BASE / "shopping_list.json"
 

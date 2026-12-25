@@ -1,0 +1,84 @@
+{
+  "baking": [
+    "active dry yeast",
+    "baking powder",
+    "baking soda",
+    "brown sugar",
+    "cocoa powder",
+    "honey",
+    "vanilla extract",
+    "white sugar"
+  ],
+  "dry goods": [
+    "all-purpose flour",
+    "cornstarch",
+    "dried lentils",
+    "oats",
+    "panko breadcrumbs",
+    "pasta",
+    "rice"
+  ],
+  "frozen": [
+    "frozen corn",
+    "frozen edamame",
+    "frozen mixed vegetables",
+    "frozen peas",
+    "frozen spinach"
+  ],
+  "oils": [
+    "butter",
+    "coconut oil",
+    "olive oil",
+    "sesame oil",
+    "vegetable oil"
+  ],
+  "sauces": [
+    "crushed tomatoes",
+    "dijon mustard",
+    "fish sauce",
+    "gochujang",
+    "hoisin sauce",
+    "hot sauce",
+    "ketchup",
+    "mayonnaise",
+    "oyster sauce",
+    "peanut butter",
+    "salsa",
+    "soy sauce",
+    "sriracha",
+    "tomato paste",
+    "worcestershire sauce",
+    "yellow mustard"
+  ],
+  "spices": [
+    "bay leaves",
+    "black pepper",
+    "cayenne pepper",
+    "chili flakes",
+    "chili powder",
+    "chinese five spice",
+    "cinnamon",
+    "coriander",
+    "cumin",
+    "curry powder",
+    "dried oregano",
+    "dried thyme",
+    "garam masala",
+    "garlic powder",
+    "italian seasoning",
+    "minced garlic",
+    "onion powder",
+    "salt",
+    "smoked paprika",
+    "sweet paprika",
+    "taco seasoning",
+    "turmeric"
+  ],
+  "vinegars": [
+    "apple cider vinegar",
+    "balsamic vinegar",
+    "red wine vinegar",
+    "rice vinegar",
+    "white wine vinegar"
+  ]
+}
