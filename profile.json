@@ -1,0 +1,35 @@
+{
+  "days": 7,
+  "about": "22 years old, 1.94 m, 85-90 kg, training about 5 days a week.\n\nI eat out for roughly 2 lunches and 2 dinners every 7 days, so don't plan those. Don't plan breakfast either: I grab cashews or a protein bar, eat at work or skip it, so have something that works for a grab-and-go morning.\n\nI mildly prefer to skip prep work such as chopping, mincing and grating: baby carrots, jarred minced garlic, bagged or pre-cut vegetables, and canned or frozen where they work as well. I also like few dishes, so one-pot and sheet-pan meals are ideal. Exceptions to both are fine.\n\nI buy oats and rice in bulk separately.",
+  "restrictions": "",
+  "targets": "3,100-3,300 kcal and at least 110 g of protein a day in total, including snacks and eating out. Enough iron, and a reasonable amount of fruit and vegetables.",
+  "budget": null,
+  "meal_types": [
+    {
+      "name": "Meal prep",
+      "count": 2,
+      "servings": 4,
+      "style": "A large batch eaten as lunches and dinners over several days. These can be more complex than the quick meals. Avoid spinach cooked into a curry: the texture was poor.",
+      "needs": "About 1,000 kcal a serving for lunch and 1,100-1,300 for dinner.",
+      "price": "",
+      "examples": "Chili: ground beef or pork, black beans, kidney beans, diced tomatoes, frozen corn, with rice or pasta. A mainstay, about every 3 weeks.\nSlow-cooked pork: half loin in soy sauce, Worcestershire sauce and water, with mushrooms and rice, topped with salsa.\nChicken curry: thighs and vegetables in broth, coconut milk or Japanese curry cubes.\nTacos or burritos: flour tortillas, salsa verde, seasoned ground beef or pork, or leftover pork or chicken, frozen corn, optional rice.\nSausages in a pan with broccoli or similar, with bread and mustard.\nPasta with a simple tomato sauce, meat on the side.\nSheet pan salmon with potatoes and vegetables."
+    },
+    {
+      "name": "Quick meals",
+      "count": 2,
+      "servings": 1,
+      "style": "One-off cooks for when I need something fast: 15 minutes or less, about as simple as quesadillas. I like variety here, so don't bring back the same ones every time.",
+      "needs": "About 1,000 kcal.",
+      "price": "",
+      "examples": "Frozen dumplings with broccoli or a similar vegetable\nOatmeal and eggs, optionally with frozen fruit and peanut butter\nQuesadillas"
+    }
+  ],
+  "always_buy": [
+    {
+      "name": "whole milk",
+      "amount": "2 gallons"
+    }
+  ],
+  "snacks": "Roasted unsalted cashews, naan bread, hummus, yoghurt with frozen blueberries or mango, bananas with peanut butter.\nNow and then: barbeque rice crackers, corn thins, good sourdough with hummus, frozen mango, trail mix (not too heavy on peanuts or raisins), smoothies, cucumbers or pickles (must be crunchy), oatmeal with fruit or peanut butter.",
+  "snack_amount": "About five snacks in total. My office has free ones, so I don't need many at home. Usually the first five, swapping one for something new now and then."
+}

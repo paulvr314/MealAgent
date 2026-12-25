@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 import order
+import shopping_list
 from conftest import read
 from errors import MealAgentError
 
@@ -41,11 +42,47 @@ def build(candidates, api):
     (250, 900, 1),
     (7600, 4000, 2),     # 2 gallons of milk
     (4, 12, 1),
-    (500, 200, 3),
+    (500, 200, 3),       # half a pack over rounds up
+    (1500, 1060, 1),     # 29% short
+    (1000, 454, 2),      # 9% short, not 3 packs
+    (400, 227, 2),
+    (360, 250, 2),       # 1 would be 31% short
+    (1000, 700, 1),      # exactly 30% short
+    (100, 1000, 1),
     (None, 398, None), (800, None, None), (800, 0, None),
 ])
 def test_pack_count(needed, pack, count):
     assert order.pack_count(needed, pack) == count
+
+
+@pytest.mark.parametrize("needed, pack, count", [(1500, 1060, 2), (7571, 4000, 2), (2400, 1000, 3), (1050, 1000, 1)])
+def test_always_buy_amounts_are_kept_closely(needed, pack, count):
+    assert order.pack_count(needed, pack, order.MAX_SHORT_EXACT) == count
+
+
+def test_always_buy_is_carried_from_the_plan_to_the_line(pantry_file):
+    plan = {"order": {"always_buy": [{"name": "Whole  Milk"}]}, "meals": [],
+            "other_items": [{"name": n, "quantity": "1500g"} for n in ("whole milk", "yoghurt")]}
+    made = {"generated_at": "x"} | shopping_list.generate_shopping_list(plan).as_dict()
+    api = lambda n: client(line=n, needed_amount=1500, pack_amount=1060)
+    results = [{"name": n, "query": n, "candidates": [product("1")]} for n in ("whole milk", "yoghurt")]
+    assert order.build_lines(made, results, api(0))[0]["count"] == 2
+    assert order.build_lines(made, results, api(1))[1]["count"] == 1
+
+
+def test_rounding_down_and_cost_are_shown(pantry_file):
+    order.save_lines(LIST, [build([product("1"), product("2")], client(needed_amount=1500, pack_amount=1060))])
+    shown = lambda: [(l["short"], l["cost"]) for l in order.view(LIST)["lines"]][0]
+    assert shown() == ("1.06 kg for 1.5 kg", 1.99)
+    order.edit_line(LIST, {"name": "Black Beans", "count": 2})
+    assert shown() == (None, 3.98)
+    order.edit_line(LIST, {"name": "Black Beans", "choice": "2"})
+    order.edit_line(LIST, {"name": "Black Beans", "count": 1})
+    assert shown() == (None, 1.99)              # the other product's pack size isn't known
+
+
+def test_a_few_grams_short_is_not_worth_mentioning(pantry_file):
+    assert order.rounded_down(build([product("1")], client())) is None
 
 
 def test_line_gets_product_and_count(pantry_file):
@@ -216,3 +253,16 @@ def test_orders_saved_as_packs_get_grams(pantry_file):
     del old["grams"]
     order.save_lines(LIST, [old])
     assert order.view(LIST)["lines"][0]["todo"][0]["grams"] == 500
+
+
+def test_bulk_cost_and_remembered_price(pantry_file):
+    order.save_lines(LIST, [build([bulk()], client(needed_amount=500, pack_amount=100))])
+    assert order.view(LIST)["lines"][0]["cost"] == 13.45
+    order.record_result(LIST, {"name": "Black Beans", "status": "added"})
+    assert order.known_products()["black beans"]["price"] == "$2.69/100g"
+
+
+@pytest.mark.parametrize("price, cost", [("$9.99/lb", 11.01), ("$29.90 / kg", 14.95)])
+def test_cost_per_pound_and_kilogram(pantry_file, price, cost):
+    line = build([bulk(price=price)], client(needed_amount=500, pack_amount=None))
+    assert order.line_cost(line) == cost

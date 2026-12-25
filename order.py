@@ -1,6 +1,9 @@
 """
 order.py — Turns the shopping list into a cart at Save-On-Foods.
 
+In the UI this is "the cart". "Order" there means the whole cycle, from plan to
+feedback; the names here (order.json, /api/order) are only the store's part.
+
 The browser extension (extension/) searches the store and clicks Add; app.py's
 page drives it. This module holds everything in between:
 
@@ -50,6 +53,9 @@ SUSPICIOUS_COUNT = 6
 # The same two limits for products sold by weight.
 MAX_GRAMS = 10_000
 SUSPICIOUS_GRAMS = 3_000
+# Buy the nearest number of packs, but never this much less than was asked for.
+MAX_SHORT = 0.30
+MAX_SHORT_EXACT = 0.10  # "always buy" items, whose amount the user chose
 RESULT_STATUSES = ("added", "partial", "failed", "removed")
 
 
@@ -93,8 +99,11 @@ Answer every line exactly once. For each, choose what a sensible shopper would \
 put in the cart:
 - It must really be that item, in its plain form unless the line says otherwise. \
 Chocolate with milk in it is not milk.
-- Prefer available products, then a pack size close to the amount needed, then \
-the lower price per unit. Avoid paying for far more than is needed.
+- Prefer available products. Among those that fit, choose the lowest total cost \
+for the amount needed, not the lowest price per unit: a big pack that is mostly \
+left over is not a bargain.
+- Only whole packs can be bought. The app buys the nearest number of packs and \
+accepts up to 30% less than the line asks for, so one 1 kg pack does for 1.4 kg.
 - Whole milk is 3.25% or homogenized milk.
 - If only one product is listed, it is what they bought last time: choose it \
 unless it is unavailable.
@@ -147,6 +156,12 @@ def product_grams(name: str) -> float | None:
 _FIRST_PRICE_RE = re.compile(r"\$\s?\d+(?:\.\d\d)?(\s*(?:/|per)\s*(?:lb|kg|100\s?g)\b)?", re.I)
 
 
+def shown_price(product: dict) -> str | None:
+    """The main price as the store shows it: "$25.22" or "$2.69/100g"."""
+    price = _FIRST_PRICE_RE.search(product.get("text", ""))
+    return price[0] if price else None
+
+
 def sold_by_weight(product: dict) -> bool:
     """Is the main price per weight ("$2.69/100g"), so you pick the amount?
 
@@ -154,6 +169,37 @@ def sold_by_weight(product: dict) -> bool:
     """
     price = _FIRST_PRICE_RE.search(product.get("text", ""))
     return bool(price and price[1])
+
+
+_PRICE_PER_RE = re.compile(r"\$\s?(\d+(?:\.\d\d)?)\s*(?:/|per)\s*(lb|kg|100\s?g)\b", re.I)
+
+
+def line_cost(line: dict) -> float | None:
+    """Roughly what this line costs, or None if the price isn't known."""
+    product = _chosen(line)
+    if not product:
+        return None
+    if sold_by_weight(product):
+        price, unit = _PRICE_PER_RE.search(product["text"]).groups()
+        grams = {"l": 453.6, "k": 1000, "1": 100}[unit[0].lower()]
+        return round(float(price) * line["grams"] / grams, 2) if line.get("grams") else None
+    return None if product["price"] is None else round(product["price"] * line["count"], 2)
+
+
+def _amount(value: float, unit: str) -> str:
+    if unit == "each":
+        return f"{value:g}"
+    if value >= 1000:
+        return f"{round(value / 1000, 2):g} {'kg' if unit == 'g' else 'L'}"
+    return f"{round(value)} {unit}"
+
+
+def rounded_down(line: dict) -> str | None:
+    """'1.06 kg for 1.5 kg' when the packs hold noticeably less than was asked for."""
+    needed, pack = line.get("needed"), line.get("pack")
+    if not needed or not pack or _by_weight(line) or line["count"] * pack >= needed * 0.95:
+        return None
+    return f"{_amount(line['count'] * pack, line['unit'])} for {_amount(needed, line['unit'])}"
 
 
 def _chosen(line: dict) -> dict | None:
@@ -203,7 +249,14 @@ def view(shopping_list: dict | None) -> dict | None:
         for line in order["lines"]:
             line["todo"] = line_todo(line)
             line["by_weight"] = _by_weight(line)
+            line["cost"] = line_cost(line)
+            line["short"] = rounded_down(line)
     return order
+
+
+def known_products() -> dict[str, dict]:
+    """What was bought before, by item name. The planner sizes amounts from it."""
+    return _read(PRODUCT_MAP_FILE, {})
 
 
 def _require_order(shopping_list: dict | None) -> dict:
@@ -228,7 +281,7 @@ def searches(shopping_list: dict) -> list[dict]:
         for item in shopping_list[section]:
             past = known.get(pantry.normalize(item["name"]))
             out.append({"name": item["name"], "quantity": item["quantity"],
-                        "section": section,
+                        "section": section, "exact": item.get("exact", False),
                         "query": past["query"] if past else item["name"]})
     return out
 
@@ -237,14 +290,17 @@ def searches(shopping_list: dict) -> list[dict]:
 # Matching
 # ---------------------------------------------------------------------------
 
-def pack_count(needed: float | None, pack: float | None) -> int | None:
+def pack_count(needed: float | None, pack: float | None,
+               max_short: float = MAX_SHORT) -> int | None:
     """Packs to buy, or None if the sizes aren't known.
 
-    Being up to 10% short is fine: 2 x 398 ml cans do for 800 g.
+    The nearest whole number, so a 1.06 kg pack does for 1.5 kg, unless that
+    leaves more than max_short of the amount missing.
     """
     if not needed or not pack or needed <= 0 or pack <= 0:
         return None
-    return max(1, math.ceil(needed / pack - 0.1))
+    count = max(1, math.floor(needed / pack + 0.5))
+    return count if count * pack >= needed * (1 - max_short) - 1e-9 else count + 1
 
 
 def _clean_candidates(raw) -> list[dict]:
@@ -309,7 +365,8 @@ def _apply(line: dict, match: Match | None, past_id: str | None) -> None:
     elif past_id and candidates and candidates[0]["available"]:
         choice = candidates[0]  # narrowed to last time's product
 
-    count = pack_count(match.needed_amount, match.pack_amount) if match else None
+    count = pack_count(match.needed_amount, match.pack_amount,
+                       MAX_SHORT_EXACT if line.get("exact") else MAX_SHORT) if match else None
     # What to buy if the product is sold by weight: the amount itself, not packs.
     grams = None
     if match and match.needed_amount and match.needed_amount > 0 and match.unit != "each":
@@ -341,6 +398,9 @@ def _apply(line: dict, match: Match | None, past_id: str | None) -> None:
         choice=choice["id"] if choice else None,
         count=min(count or 1, MAX_COUNT),
         grams=grams,
+        needed=match.needed_amount if match else None,
+        pack=match.pack_amount if match else None,
+        unit=match.unit if match else None,
         sure=sure,
         note=" ".join(notes),
         include=choice is not None,
@@ -406,7 +466,7 @@ def edit_line(shopping_list: dict | None, body: dict) -> None:
             raise MealAgentError("That product isn't one of the options.")
         if body["choice"] != line["choice"]:
             # The count was worked out for the other product's pack size.
-            line.update(choice=body["choice"], include=True, sure=False,
+            line.update(choice=body["choice"], include=True, sure=False, pack=None,
                         note="Product changed, so check how many.", result=None)
             if _by_weight(line) and not line.get("grams"):
                 line["grams"] = _packs_in_grams(line, 1)
@@ -449,7 +509,8 @@ def record_result(shopping_list: dict | None, body: dict) -> None:
         known = _read(PRODUCT_MAP_FILE, {})
         product = _chosen(line)
         known[pantry.normalize(line["name"])] = {
-            "id": product["id"], "product": product["name"], "query": line["query"]}
+            "id": product["id"], "product": product["name"], "query": line["query"],
+            "price": shown_price(product)}
         write_json(PRODUCT_MAP_FILE, dict(sorted(known.items())))
 
 

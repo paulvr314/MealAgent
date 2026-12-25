@@ -15,3 +15,6 @@ __pycache__/
 # Current online order, and what the extension saw when it got stuck
 order.json
 order_debug.json
+
+# One-off copies made before a file's format changed
+*.backup.json

@@ -34,6 +34,7 @@ import feedback
 import meal_planner
 import order
 import pantry
+import preferences
 import shopping_list
 from errors import MealAgentError
 
@@ -81,7 +82,9 @@ def _load_current_list() -> dict | None:
 
 def _plan_warnings(plan: dict) -> list[str]:
     try:
-        return meal_planner.plan_warnings(meal_planner.MealPlan.model_validate(plan))
+        meals = {k: v for k, v in plan.items() if k != "order"}
+        return meal_planner.plan_warnings(
+            meal_planner.MealPlan.model_validate(meals), plan.get("order"))
     except ValidationError:
         return []  # plan predates the current schema
 
@@ -94,7 +97,7 @@ def build_state() -> dict:
     plan, recorded = None, False
     if plan_path.exists():
         plan = feedback.load_meal_plan(plan_path)
-        recorded = feedback.already_recorded(history, feedback.build_week(plan))
+        recorded = feedback.already_recorded(history, feedback.build_entry(plan))
     current_list = _load_current_list()
 
     if plan is None or recorded:
@@ -115,7 +118,9 @@ def build_state() -> dict:
         "next": next_step,
         "pantry": pantry.load_pantry(),
         "categories": sorted(pantry.KNOWN_CATEGORIES),
-        "weeks": history["weeks"],
+        "orders": history["orders"],
+        "profile": preferences.load().model_dump(mode="json"),
+        "profile_saved": preferences.PROFILE_FILE.exists(),
         "generating": Generation.running,
         "generation_error": Generation.error,
         "order": order.view(current_list),
@@ -161,9 +166,9 @@ def _error_from(work, what: str) -> str | None:
     return None
 
 
-def _run_generation(force: bool) -> None:
+def _run_generation(brief: dict, force: bool) -> None:
     error = _error_from(
-        lambda: meal_planner.generate_plan(force=force), "Plan generation")
+        lambda: meal_planner.generate_plan(brief, force=force), "Plan generation")
     with _lock:
         Generation.running = False
         Generation.error = error
@@ -174,9 +179,14 @@ def do_plan(body: dict) -> None:
     force = body.get("force") is True
     if not force:
         meal_planner.check_previous_plan_recorded()
+    counts = body.get("counts")
+    if counts is not None and not isinstance(counts, dict):
+        raise MealAgentError("'counts' must be an object.")
+    brief = preferences.make_brief(
+        preferences.load(), body.get("days"), counts, body.get("note", ""))
     Generation.running, Generation.error = True, None
     # Not a daemon: Ctrl-C waits for the call rather than discarding a paid plan.
-    threading.Thread(target=_run_generation, args=(force,)).start()
+    threading.Thread(target=_run_generation, args=(brief, force)).start()
 
 
 def do_list(body: dict) -> None:
@@ -200,9 +210,14 @@ def do_feedback(body: dict) -> None:
     text = _text(body, "text")
     plan = feedback.load_meal_plan(feedback.MEAL_PLAN_FILE)
     history = feedback.load_feedback(feedback.FEEDBACK_FILE)
-    if feedback.already_recorded(history, feedback.build_week(plan)):
-        raise MealAgentError("This week is already recorded.")
-    feedback.record_week(feedback.MEAL_PLAN_FILE, feedback.FEEDBACK_FILE, text)
+    if feedback.already_recorded(history, feedback.build_entry(plan)):
+        raise MealAgentError("This order is already recorded.")
+    feedback.record_order(feedback.MEAL_PLAN_FILE, feedback.FEEDBACK_FILE, text)
+
+
+def do_preferences(body: dict) -> None:
+    _require_idle()
+    preferences.save(body.get("profile"))
 
 
 def do_pantry_set(body: dict) -> None:
@@ -296,6 +311,7 @@ ACTIONS = {
     "/api/list": do_list,
     "/api/confirm": do_confirm,
     "/api/feedback": do_feedback,
+    "/api/preferences": do_preferences,
     "/api/pantry/set": do_pantry_set,
     "/api/pantry/add": do_pantry_add,
     "/api/pantry/remove": do_pantry_remove,

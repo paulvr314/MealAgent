@@ -63,6 +63,8 @@ class ShoppingItem:
     # Which meals / sections asked for this item — handy when the list looks
     # surprising and you want to know where a line came from.
     sources: list[str] = field(default_factory=list)
+    # An "always buy" item: the user chose this amount, so don't round it far.
+    exact: bool = False
     # Pantry keys this name is suspiciously close to (possible naming drift).
     near_matches: list[str] = field(default_factory=list)
 
@@ -75,6 +77,7 @@ class ShoppingItem:
             "quantity": self.quantity,
             "is_staple": self.is_staple,
             "sources": self.sources,
+            "exact": self.exact,
             "near_matches": self.near_matches,
         }
 
@@ -163,9 +166,12 @@ def flatten_plan(plan: dict) -> list[dict]:
 
     Each record: {name, quantity, is_staple, source}. Ingredients and
     other_items share the same shape; is_staple defaults to False for plans
-    written before other_items carried the flag.
+    written before other_items carried the flag. `exact` marks the order's
+    "always buy" items.
     """
     records: list[dict] = []
+    always = {pantry.normalize(item["name"])
+              for item in (plan.get("order") or {}).get("always_buy", [])}
 
     for meal in plan.get("meals", []):
         meal_name = meal.get("name", "unnamed meal")
@@ -189,6 +195,7 @@ def flatten_plan(plan: dict) -> list[dict]:
             "quantity": item.get("quantity"),
             "is_staple": bool(item.get("is_staple", False)),
             "source": "other items",
+            "exact": name in always,
         })
 
     return records
@@ -206,9 +213,11 @@ def _add(bucket: dict[str, ShoppingItem], record: dict, *, staple: bool) -> None
     item = bucket.get(name)
     if item is None:
         bucket[name] = ShoppingItem(
-            name=name, quantity=quantity, is_staple=staple, sources=[record["source"]]
+            name=name, quantity=quantity, is_staple=staple, sources=[record["source"]],
+            exact=record.get("exact", False),
         )
         return
+    item.exact = item.exact or record.get("exact", False)
     if not staple:
         item.quantity = combine_quantities(item.quantity, quantity)
     if record["source"] not in item.sources:
@@ -359,7 +368,7 @@ def format_shopping_list(shopping_list: ShoppingList, *, flat: bool = False) -> 
         lines.append("")
     else:
         lines.append("\nShopping list\n")
-        lines.append("  FRESH THIS WEEK")
+        lines.append("  FRESH FOR THIS ORDER")
         if shopping_list.fresh:
             for item in shopping_list.fresh:
                 lines.append(f"    □  {item}{_drift_hint(item)}")
@@ -397,7 +406,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="shopping_list.py",
         description=(
-            "Generate this week's shopping list from meal_plan.json, then "
+            "Generate the order's shopping list from meal_plan.json, then "
             "`confirm` once the order is placed to restock the pantry."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,

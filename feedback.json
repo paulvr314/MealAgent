@@ -1,6 +1,7 @@
 {
-  "weeks": [
+  "orders": [
     {
+      "days": 7,
       "meals": [
         "Beef and corn burritos with cheese and salsa verde",
         "green curry with spinach and basa fillets",
@@ -21,6 +22,7 @@
       "feedback": "Spinach came out with a poor texture in the curry, burritos were fine, I enjoyed the simplicity of the quesadillas and eggs with oatmeal -- this is a good benchmark for the level of difficulty I want for the quick meals each week. Note that I can handle more complexity on the meal prep meals."
     },
     {
+      "days": 7,
       "meals": [
         "Beef Chili with Rice",
         "Sheet Pan Salmon with Potatoes and Broccoli",
@@ -45,6 +47,7 @@
       "feedback": "Everything was good, chili is always one of my mainstays and I usually make it every 3 weeks or so. I would like to branch out a little more with the snacks"
     },
     {
+      "days": 7,
       "meals": [
         "Slow-Cooked Soy Pork with Mushrooms and Rice",
         "Chicken and Sweet Potato Coconut Curry",
@@ -72,6 +75,7 @@
       "feedback": "good. add slightly more variety with the quick meals."
     },
     {
+      "days": 7,
       "meals": [
         "Sheet Pan Sausages with Potatoes and Broccoli",
         "Beef and Black Bean Tacos with Rice",
@@ -103,6 +107,7 @@
     },
     {
       "planned_on": "2026-10-02",
+      "days": 7,
       "meals": [
         "Beef Chili with Macaroni",
         "Sheet Pan Chicken Shawarma Rice Bowls with Hummus",
@@ -122,6 +127,7 @@
     },
     {
       "planned_on": "2026-12-22",
+      "days": 7,
       "meals": [
         "Beef Chili with Rice",
         "Korean-Style Gochujang Pork Rice Bowls with Edamame",

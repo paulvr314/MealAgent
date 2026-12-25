@@ -208,7 +208,7 @@ python pantry.py stock "olive oil" "garlic powder" "cumin" ... --no
 Pass `--no` so untracked names (e.g. a fresh ingredient that slipped through)
 are skipped silently rather than causing a prompt.
 
-### Marking an item depleted mid-week
+### Marking an item depleted between orders
 
 ```bash
 python pantry.py out "sesame oil"

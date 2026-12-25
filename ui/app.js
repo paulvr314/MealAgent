@@ -6,14 +6,19 @@
 let state = null;
 let loadError = null;
 let busy = false;
-let tab = "week";
+let tab = "order";
 let step = null;                 // null = follow the next step
 let draft = "";                  // unsaved feedback, kept across re-renders
 let query = "", filter = "all", managing = false;
 let addDraft = { name: "", category: "" };
 const openMeals = new Set();
+let prefs = null;                // unsaved Preferences answers, null = none
+let ask = null;                  // the next order's form, null = usual order
+let askOpen = false;
 
-const TABS = [["week", "This week"], ["pantry", "Pantry"], ["history", "History"]];
+const answers = () => prefs || state.profile;
+
+const TABS = [["order", "This order"], ["preferences", "Preferences"], ["pantry", "Pantry"], ["history", "History"]];
 const STEPS = [["plan", "Plan"], ["shop", "Shop"], ["confirm", "Confirm"], ["feedback", "Feedback"]];
 
 // ---- helpers ---------------------------------------------------------------
@@ -90,7 +95,7 @@ async function refresh() {
 async function act(path, body, done) {
   if (busy) return false;
   if (job && !path.startsWith("/api/pantry/")) {
-    toast("Wait for the order to finish, or stop it.", true);
+    toast("Wait for the cart to finish, or stop it.", true);
     return false;
   }
   busy = true;
@@ -112,12 +117,17 @@ async function act(path, body, done) {
 async function generate() {
   const unrecorded = state.plan && !state.recorded;
   if (unrecorded && !confirm(
-    "This week's plan isn't recorded in your history yet. Generating a new one " +
-    "replaces it, and the planner won't know about this week.\n\nReplace it anyway?")) return;
-  await act("/api/plan", { force: Boolean(unrecorded) });
+    "The current plan isn't recorded in your history yet. Generating a new one " +
+    "replaces it, and the planner won't know about it.\n\nReplace it anyway?")) return;
+  const { days, counts, note } = ask || usualOrder();
+  if (await act("/api/plan", { force: Boolean(unrecorded), days, counts, note })) {
+    ask = null;
+    askOpen = false;
+    render();
+  }
 }
 
-// ---- ordering ---------------------------------------------------------------
+// ---- the cart at the store ---------------------------------------------------------------
 
 // The extension does the clicking at Save-On-Foods; this page decides each step.
 // job = { label, done, total, pause } while something is running.
@@ -134,7 +144,7 @@ window.addEventListener("message", (e) => {
   const finish = pending.get(msg.id);
   if (finish) { pending.delete(msg.id); finish(msg.answer); }
 });
-window.addEventListener("beforeunload", (e) => { if (job) e.preventDefault(); });
+window.addEventListener("beforeunload", (e) => { if (job || prefs) e.preventDefault(); });
 
 function extension(op, args, timeout = 120000) {
   return new Promise((resolve) => {
@@ -355,6 +365,7 @@ function orderLine(line) {
         "aria-label": `How many of ${line.name}`, "data-key": "count-" + line.name,
         onchange: (e) => edit({ count: Number(e.target.value) }) })),
     product && h("div", { class: "muted small" }, product.text),
+    line.include && line.short && h("div", { class: "muted small" }, `Rounded down to whole packs: ${line.short}`),
     !line.result && (line.note || !line.sure) && h("div", { class: "drift" }, `⚠ ${line.note || "Check this one."}`),
     state.order.filled_at && !line.result && line.todo.length > 0 &&
       h("div", { class: "drift" }, line.include ? "Changed. Update your cart to apply it." : "Will be removed when you update your cart."),
@@ -368,29 +379,35 @@ function orderCard() {
   const check = button("Test connection", checkConnection, null, { disabled: blocked, "data-key": "order-test" });
 
   if (list.confirmed_at) return h("section", { class: "card" },
-    h("h2", null, "Order at Save-On-Foods"),
-    h("p", { class: "muted" }, "This list is already confirmed. Your next one can be ordered from here."),
+    h("h2", null, "Fill a cart at Save-On-Foods"),
+    h("p", { class: "muted" }, "This list is already confirmed. Your next one can go to the store from here."),
     jobCard(), h("div", { class: "row" }, check));
 
   if (!order) return h("section", { class: "card" },
-    h("h2", null, "Order at Save-On-Foods"),
-    h("p", { class: "muted" }, "Finds each item, lets you check the choices, then fills your cart. You check out and pay yourself. Each order makes one or two small paid Claude calls."),
-    jobCard(), h("div", { class: "row" }, start("Order these groceries", "primary"), check));
+    h("h2", null, "Fill a cart at Save-On-Foods"),
+    h("p", { class: "muted" }, "Finds each item, lets you check the choices, then fills your cart. You check out and pay yourself. Each cart makes one or two small paid Claude calls."),
+    jobCard(), h("div", { class: "row" }, start("Find these groceries", "primary"), check));
 
   const chosen = order.lines.filter((l) => l.include && l.choice);
   const changes = order.lines.filter((l) => l.todo.length > 0);
-  const total = chosen.reduce((sum, l) => sum + l.count * (l.candidates.find((c) => c.id === l.choice).price || 0), 0);
+  const total = chosen.reduce((sum, l) => sum + (l.cost || 0), 0);
+  const unpriced = chosen.filter((l) => l.cost == null).length;
+  const budget = state.plan.order && state.plan.order.budget;
   const attention = (l) => (l.result ? ["partial", "failed"].includes(l.result.status) : !l.sure);
   const lines = [...order.lines].sort((a, b) => attention(b) - attention(a));
   const missing = order.lines.filter((l) => !l.choice);
   return h("section", { class: "card" },
     h("div", { class: "head" },
-      h("div", null, h("h2", null, "Order at Save-On-Foods"),
-        h("div", { class: "muted small" }, `${plural(chosen.length, "item")}, about ${money(total)} before weights, deposits, tax and fees`)),
+      h("div", null, h("h2", null, "Fill a cart at Save-On-Foods"),
+        h("div", { class: "muted small" }, `${plural(chosen.length, "item")}, about ${money(total)} before weights, deposits, tax and fees` +
+          (unpriced ? `, not counting ${plural(unpriced, "item")} without a price` : "")),
+        budget && h("div", { class: total > budget ? "drift" : "muted small" }, total > budget
+          ? `⚠ ${money(total - budget)} over your budget of ${money(budget)}. Untick, swap or lower something.`
+          : `${money(budget - total)} under your budget of ${money(budget)}`)),
       h("div", { class: "row" },
         start("Search again", null),
         order.filled_at && button("Empty and refill", () => {
-          if (confirm("Remove everything from your Save-On list, including anything you added yourself, and add this order again?")) fillCart(true);
+          if (confirm("Remove everything from your Save-On list, including anything you added yourself, and add these groceries again?")) fillCart(true);
         }, null, { disabled: blocked, "data-key": "refill" }),
         changes.length > 0 && button(order.filled_at ? `Update my cart (${plural(changes.length, "change")})` : "Fill my cart",
           () => fillCart(false), "primary", { disabled: blocked, "data-key": "fill" }))),
@@ -408,19 +425,19 @@ function orderCard() {
     h("ul", { class: "items" }, lines.map(orderLine)));
 }
 
-// ---- this week -------------------------------------------------------------
+// ---- this order -------------------------------------------------------------
 
 function stepStatus(id) {
   const s = state;
   if (s.generating) return id === "plan" ? "Generating…" : "";
-  if (id === s.next) return id === "plan" && s.recorded ? "Next: new week" : "Next";
+  if (id === s.next) return id === "plan" && s.recorded ? "Next: new order" : "Next";
   if (id === "plan") return s.plan ? "Done" : "";
   if (id === "shop") return s.list ? "List ready" : "";
   if (id === "confirm") return s.list && s.list.confirmed_at ? "Done" : "";
   return s.recorded ? "Done" : "";
 }
 
-function weekView() {
+function orderView() {
   // While an order is pending, the list is what you come back for.
   const current = step || (state.next === "confirm" ? "shop" : state.next);
   const views = { plan: planStep, shop: shopStep, confirm: confirmStep, feedback: feedbackStep };
@@ -442,27 +459,74 @@ function needsPlan() {
   return h("div", { class: "card" }, h("p", null, "There's no meal plan yet."), goTo("plan", "Go to Plan", "primary"));
 }
 
+// Same sum as preferences.scale_count, so the form shows what will be asked for.
+function usualOrder(days = state.profile.days) {
+  const factor = days / state.profile.days;
+  const counts = Object.fromEntries(state.profile.meal_types.map((t) =>
+    [t.name, t.count ? Math.max(1, Math.floor(t.count * factor + 0.5)) : 0]));
+  return { days, counts, note: ask ? ask.note : "" };
+}
+
+function askForm() {
+  const { profile, generating } = state;
+  const now = ask || usualOrder();
+  // Meal types may have changed on the Preferences tab since this was typed.
+  const names = profile.meal_types.map((t) => t.name);
+  if (ask && (names.length !== Object.keys(ask.counts).length || names.some((n) => !(n in ask.counts)))) {
+    ask = usualOrder(ask.days);
+    return askForm();
+  }
+  const number = (value, min, max, key, label, onchange) => h("input", {
+    type: "number", min, max, value, "data-key": key, "aria-label": label, disabled: generating,
+    onchange: (e) => {
+      const n = Math.round(Number(e.target.value));
+      if (e.target.value !== "" && n >= min && n <= max) onchange(n);
+      render();
+    },
+  });
+  return [
+    !state.profile_saved && h("div", { class: "note warn" },
+      "You haven't filled in your preferences yet, so this would be a generic plan. ",
+      button("Fill them in", () => { tab = "preferences"; render(); }, "compact")),
+    h("div", { class: "fields" },
+      h("label", { class: "field" }, h("span", null, "How many days should it last?"),
+        number(now.days, 1, 28, "ask-days", "Days", (n) => { ask = usualOrder(n); })),
+      profile.meal_types.map((t) => h("label", { class: "field" },
+        h("span", null, t.name, h("span", { class: "muted small" }, `  ${plural(t.servings, "serving")} each`)),
+        number(now.counts[t.name], 0, 20, "ask-" + t.name, t.name,
+          (n) => { ask = { ...now, counts: { ...now.counts, [t.name]: n } }; })))),
+    h("label", { class: "field" }, h("span", null, "Anything special for this order? (optional)"),
+      h("textarea", { class: "short", "data-key": "ask-note", value: now.note, maxlength: 2000, disabled: generating,
+        placeholder: "e.g. use up the sour cream, a friend is over on Friday, no fish this time",
+        oninput: (e) => { ask = { ...(ask || now), note: e.target.value }; } })),
+    h("div", { class: "row" },
+      button("Generate plan", generate, "primary", { disabled: busy || generating || Boolean(prefs), "data-key": "generate" }),
+      h("span", { class: "muted small" }, prefs ? "Save or discard your changes in Preferences first."
+        : "Makes one paid Claude call.")),
+  ];
+}
+
 function planStep() {
   const { plan, recorded, generating, generation_error: error } = state;
+  const starting = !plan || recorded;
+  const made = plan && plan.order;
   const out = [h("div", { class: "head" },
     h("div", null,
-      h("h1", null, plan ? "Meal plan" : "Plan your week"),
-      plan && h("div", { class: "muted small" },
-        `Generated ${formatDate(state.planned_on)}${recorded ? ", already in your history" : ""}`)),
-    h("div", { class: "row" },
-      button(plan ? "Generate new plan" : "Generate plan", generate,
-        !plan || recorded ? "primary" : null, { disabled: busy || generating, "data-key": "generate" }),
-      plan && !recorded && !generating && state.next === "shop" && goTo("shop", "Next: shopping list", "primary")))];
+      h("h1", null, starting ? "Plan an order" : "Meal plan"),
+      !starting && h("div", { class: "muted small" },
+        `Generated ${formatDate(state.planned_on)}${made ? `, for ${plural(made.days, "day")}` : ""}`),
+      !starting && made && made.note && h("div", { class: "muted small" }, `Your request: ${made.note}`)),
+    !starting && !generating && state.next === "shop" && goTo("shop", "Next: shopping list", "primary"))];
 
   if (generating) out.push(h("div", { class: "note", role: "status" }, h("span", { class: "spinner" }),
-    "Claude is planning your week. You can keep using the pantry meanwhile."));
+    "Claude is planning your order. You can keep using the pantry meanwhile."));
   if (error) out.push(h("div", { class: "note bad", role: "alert" }, error));
-  if (!plan) {
-    out.push(h("p", { class: "muted" },
-      "The planner uses your preferences, pantry and past feedback. Each plan makes one paid Claude API call."));
-    return out;
-  }
-  if (state.warnings.length) out.push(h("div", { class: "note warn" },
+  if (!generating) out.push(starting ? h("section", { class: "card" }, askForm())
+    : h("details", { class: "card", open: askOpen, ontoggle: (e) => { askOpen = e.target.open; } },
+      h("summary", { "data-key": "ask-open" }, "Replace this plan with a new one"), askForm()));
+  if (!plan) return out;
+  if (recorded) out.push(h("h2", null, `Last plan, ${formatDate(state.planned_on)}`));
+  if (!recorded && state.warnings.length) out.push(h("div", { class: "note warn" },
     h("strong", null, "Worth checking"), h("ul", null, state.warnings.map((w) => h("li", null, w)))));
 
   const item = (i) => h("li", null, h("span", null, i.name),
@@ -472,6 +536,7 @@ function planStep() {
     h("p", { class: "muted" }, [
       m.estimated_calories && `${m.estimated_calories.toLocaleString()} kcal per serving`,
       m.servings && plural(m.servings, "serving"),
+      m.meal_type,
     ].filter(Boolean).join(" · ")),
     h("details", {
       open: openMeals.has(m.name),
@@ -579,7 +644,7 @@ function confirmStep() {
       ? h("p", { class: "muted" }, `Confirmed ${formatDate(list.confirmed_at)}. If the store was out of something, mark it out in the Pantry tab.`)
       : [h("p", { class: "muted" }, names.length
           ? `Once you've ordered, this marks ${plural(names.length, "staple")} as in stock:`
-          : "No staples to restock this week. Confirming closes the order."),
+          : "No staples to restock this time. Confirming closes the order."),
         names.length > 0 && h("p", null, names.join(", "))],
     h("div", { class: "row" }, list.confirmed_at
       ? !state.recorded && goTo("feedback", "Next: feedback", "primary")
@@ -611,19 +676,19 @@ function confirmStep() {
 }
 
 function feedbackStep() {
-  const { plan, recorded, weeks, generating } = state;
+  const { plan, recorded, orders, generating } = state;
   if (!plan) return needsPlan();
   if (recorded) return h("div", { class: "card" },
-    h("h1", null, "Week recorded"),
-    h("p", null, weeks[weeks.length - 1].feedback || "Saved without a comment."),
-    goTo("plan", "Plan the next week", "primary"));
+    h("h1", null, "Order recorded"),
+    h("p", null, orders[orders.length - 1].feedback || "Saved without a comment."),
+    goTo("plan", "Plan the next order", "primary"));
 
   const save = async (text) => {
-    if (await act("/api/feedback", { text }, "Week saved to your history")) { draft = ""; render(); }
+    if (await act("/api/feedback", { text }, "Order saved to your history")) { draft = ""; render(); }
   };
-  const saveButton = button("Save week", () => save(draft), "primary", { disabled: busy || generating || !draft.trim() });
+  const saveButton = button("Save order", () => save(draft), "primary", { disabled: busy || generating || !draft.trim() });
   return h("div", { class: "card" },
-    h("h1", null, "How did the week go?"),
+    h("h1", null, "How did the order go?"),
     h("p", { class: "muted" }, plan.meals.map((m) => m.name).join(" · ")),
     h("textarea", {
       "aria-label": "Feedback", "data-key": "feedback", value: draft,
@@ -632,8 +697,99 @@ function feedbackStep() {
     }),
     h("div", { class: "row" }, saveButton,
       button("Save without a comment", () => {
-        if (confirm("Save this week without a comment? You can't add one later here.")) save("");
+        if (confirm("Save this order without a comment? You can't add one later here.")) save("");
       }, null, { disabled: busy || generating })));
+}
+
+// ---- preferences -----------------------------------------------------------
+
+function preferencesView() {
+  const p = answers();
+  const locked = busy || state.generating;
+  // Typing only updates the draft; anything that changes the layout re-renders.
+  const change = (redraw, edit) => {
+    const first = !prefs;
+    if (first) prefs = structuredClone(state.profile);
+    edit(prefs);
+    if (redraw || first) render();
+  };
+  // get(p) finds the object holding `key`, in the draft or the saved answers.
+  const input = (get, key, props) => h("input", { type: "text", value: get(p)[key] ?? "", disabled: locked, ...props,
+    oninput: (e) => {
+      const raw = e.target.value;
+      const value = props.type !== "number" ? raw : raw === "" ? null : Number(raw);
+      change(false, (d) => { get(d)[key] = value; });
+    } });
+  const text = (get, key, dataKey, label, hint, placeholder) => h("label", { class: "field" },
+    h("span", null, label), hint && h("span", { class: "muted small" }, hint),
+    h("textarea", { class: "short", value: get(p)[key], maxlength: 4000, placeholder, disabled: locked, "data-key": dataKey,
+      oninput: (e) => change(false, (d) => { get(d)[key] = e.target.value; }) }));
+  const field = (label, control) => h("label", { class: "field" }, h("span", null, label), control);
+  const top = (d) => d;
+
+  const mealType = (_, i) => {
+    const at = (d) => d.meal_types[i];
+    const k = (name) => `type-${i}-${name}`;
+    return h("section", { class: "card" },
+      h("div", { class: "fields" },
+        field("Meal type", input(at, "name", { maxlength: 60, "data-key": k("name"), placeholder: "e.g. Quick meals" })),
+        field("Meals per order", input(at, "count", { type: "number", min: 0, max: 14, "data-key": k("count") })),
+        field("Servings per meal", input(at, "servings", { type: "number", min: 1, max: 12, "data-key": k("servings") }))),
+      text(at, "style", k("style"), "Cooking style and preferences", null, "e.g. one pot, under 30 minutes, not much chopping"),
+      text(at, "needs", k("needs"), "Dietary needs", "Such as calories or protein. Put allergies in About you, so they cover everything.", null),
+      text(at, "price", k("price"), "Price guide and other requests", null, "e.g. about $5 a serving"),
+      text(at, "examples", k("examples"), "Example meals", null, "Meals you've enjoyed, one per line"),
+      button("Remove this meal type", () => {
+        if (confirm(`Remove ${at(p).name || "this meal type"}?`)) change(true, (d) => d.meal_types.splice(i, 1));
+      }, "compact", { disabled: locked }));
+  };
+
+  const alwaysBuy = (_, i) => {
+    const at = (d) => d.always_buy[i];
+    return h("div", { class: "row pair" },
+      input(at, "name", { class: "grow", maxlength: 100, "aria-label": "Item", placeholder: "e.g. whole milk", "data-key": `always-${i}-name` }),
+      input(at, "amount", { maxlength: 60, "aria-label": "Amount", placeholder: "e.g. 4L", "data-key": `always-${i}-amount` }),
+      button("Remove", () => change(true, (d) => d.always_buy.splice(i, 1)), "compact", { disabled: locked }));
+  };
+
+  const save = async () => {
+    // A row left completely blank isn't an answer.
+    const profile = { ...prefs, always_buy: prefs.always_buy.filter((a) => a.name.trim() || a.amount.trim()) };
+    if (await act("/api/preferences", { profile }, "Preferences saved")) { prefs = null; ask = null; render(); }
+  };
+  const actions = () => h("div", { class: "row" },
+    prefs && button("Discard changes", () => { if (confirm("Discard your unsaved changes?")) { prefs = null; render(); } }, null, { disabled: locked }),
+    button("Save", save, "primary", { disabled: locked || !prefs }));
+
+  return [
+    h("div", { class: "head" },
+      h("div", null, h("h1", null, "Preferences"),
+        h("div", { class: "muted small" }, "Used for every order. Only the numbers are required, but more detail gives better plans.")),
+      actions()),
+    state.generating && h("div", { class: "note" }, "A plan is being generated. You can edit these when it's done."),
+    h("section", { class: "card" }, h("h2", null, "About you"),
+      h("div", { class: "fields" },
+        field("How long does an order usually last? (days)", input(top, "days", { type: "number", min: 1, max: 28, "data-key": "p-days" })),
+        field("Budget for that order in $ (optional)", input(top, "budget", { type: "number", min: 1, step: "any", "data-key": "p-budget" }))),
+      h("p", { class: "muted small" }, "Meal counts, amounts and budget on this page are for an order of that length. Shorter and longer orders are scaled from it."),
+      text(top, "restrictions", "p-restrictions", "Allergies and foods you can't have",
+        "Applies to every meal and snack. Claude can make mistakes, so check labels for anything serious.", "e.g. peanut allergy, no pork"),
+      text(top, "about", "p-about", "Overall preferences", "Who you're feeding, how you like to eat, what the plan should leave out.", null),
+      text(top, "targets", "p-targets", "Daily targets", null, "e.g. 2,200 kcal and 90 g of protein")),
+    h("h2", null, "Meals"),
+    p.meal_types.map(mealType),
+    p.meal_types.length < 8 && h("p", null, button("Add a meal type", () => change(true, (d) => d.meal_types.push(
+      { name: "", count: 2, servings: 2, style: "", needs: "", price: "", examples: "" })), null, { disabled: locked, "data-key": "add-type" })),
+    h("section", { class: "card" }, h("h2", null, "Other groceries"),
+      h("div", { class: "field" }, h("span", null, "Always buy"),
+        h("span", { class: "muted small" }, "Exact items and amounts for every order. Anything your pantry tracks is bought only when it's out."),
+        p.always_buy.map(alwaysBuy),
+        h("div", null, button("Add an item", () => change(true, (d) => d.always_buy.push({ name: "", amount: "" })), "compact",
+          { disabled: locked, "data-key": "add-always" }))),
+      text(top, "snacks", "p-snacks", "Example snacks", "Shows your taste. Not everything here is bought each time.", null),
+      text(top, "snack_amount", "p-snack-amount", "How much to get, and price range", null, "e.g. four or five snacks, about $25 in total")),
+    actions(),
+  ];
 }
 
 // ---- pantry ----------------------------------------------------------------
@@ -703,12 +859,12 @@ function pantryView() {
 // ---- history ---------------------------------------------------------------
 
 function historyView() {
-  const weeks = state.weeks.map((w, i) => ({ ...w, n: i + 1 })).reverse();
+  const orders = state.orders.map((o, i) => ({ ...o, n: i + 1 })).reverse();
   return [
     h("div", { class: "head" }, h("h1", null, "History")),
-    !weeks.length && h("p", { class: "muted" }, "Weeks appear here once you save feedback."),
-    weeks.map((w) => h("article", { class: "card" },
-      h("h2", null, `Week ${w.n}`, h("span", { class: "muted small" }, `  ${formatDate(w.planned_on)}`)),
+    !orders.length && h("p", { class: "muted" }, "Orders appear here once you save feedback."),
+    orders.map((w) => h("article", { class: "card" },
+      h("h2", null, `Order ${w.n}`, h("span", { class: "muted small" }, `  ${formatDate(w.planned_on)}, ${plural(w.days, "day")}`)),
       h("ul", null, (w.meals || []).map((m) => h("li", null, m))),
       h("p", { class: "note" }, w.feedback || "No feedback recorded."),
       h("details", null, h("summary", null, "Planner notes and other items"),
@@ -722,7 +878,7 @@ function historyView() {
 function render() {
   const active = document.activeElement;
   const key = active && active.dataset ? active.dataset.key : null;
-  const caret = active && active.tagName === "TEXTAREA" ? active.selectionStart : null;
+  const caret = active && (active.tagName === "TEXTAREA" || active.type === "text") ? active.selectionStart : null;
 
   document.getElementById("tabs").replaceChildren(...TABS.map(([id, label]) => h("button", {
     type: "button", "data-key": "tab-" + id, "aria-current": id === tab ? "page" : null,
@@ -736,7 +892,7 @@ function render() {
       : h("p", { class: "muted" }, "Loading…"));
     return;
   }
-  const view = { week: weekView, pantry: pantryView, history: historyView }[tab]();
+  const view = { order: orderView, preferences: preferencesView, pantry: pantryView, history: historyView }[tab]();
   main.replaceChildren(...[view].flat(Infinity).filter(Boolean));
 
   if (key) {

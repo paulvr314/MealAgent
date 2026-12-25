@@ -16,7 +16,7 @@ import shopping_list
 from conftest import read
 
 PLAN = {
-    "meals": [{"name": "Stir Fry", "estimated_calories": 900, "servings": 2, "ingredients": [
+    "meals": [{"name": "Stir Fry", "meal_type": "Meals", "estimated_calories": 900, "servings": 2, "ingredients": [
         {"name": "beef", "quantity": "500g", "is_staple": False},
         {"name": "sesame oil", "quantity": None, "is_staple": True},
     ]}],
@@ -89,7 +89,7 @@ def test_unlisted_files_are_not_served(site):
     assert site.call("GET", "/pantry.json")[0] == 404
 
 
-def test_full_week_moves_through_every_step(site):
+def test_full_order_moves_through_every_step(site):
     assert site.call("GET", "/api/state")[1]["next"] == "plan"
     write_plan(site)
     assert site.call("GET", "/api/state")[1]["next"] == "shop"
@@ -105,7 +105,7 @@ def test_full_week_moves_through_every_step(site):
 
     state = site.call("POST", "/api/feedback", {"text": " Good. "})[1]
     assert (state["next"], state["recorded"]) == ("plan", True)
-    assert read(site.dir / "feedback.json")["weeks"][0]["feedback"] == "Good."
+    assert read(site.dir / "feedback.json")["orders"][0]["feedback"] == "Good."
     assert site.call("POST", "/api/feedback", {"text": "again"})[0] == 409
 
 
@@ -150,7 +150,8 @@ def test_generate_runs_in_background_and_blocks_other_writes(site, monkeypatch):
     state = wait_idle(site)
     assert state["generation_error"] is None
     assert state["plan"]["meals"][0]["name"] == "Stir Fry"
-    assert "1 meals planned, expected 4" in state["warnings"]
+    assert state["plan"]["order"]["days"] == 7
+    assert "Meals: 1 planned, you asked for 3" in state["warnings"]
 
 
 def test_unrecorded_plan_needs_force(site, monkeypatch):
@@ -226,10 +227,10 @@ def start_order(site, monkeypatch, reply=None):
 def test_order_from_match_to_done(site, monkeypatch):
     state = start_order(site, monkeypatch)
     beef = state["order"]["lines"][0]
-    assert (beef["choice"], beef["count"], beef["include"]) == ("111", 2, True)
+    assert (beef["choice"], beef["count"], beef["include"]) == ("111", 1, True)
 
-    state = site.call("POST", "/api/order/line", {"name": "beef", "count": 1})[1]
-    assert state["order"]["lines"][0]["count"] == 1
+    state = site.call("POST", "/api/order/line", {"name": "beef", "count": 2})[1]
+    assert state["order"]["lines"][0]["count"] == 2
     site.call("POST", "/api/order/result", {"name": "beef", "status": "added", "message": "1 in the cart"})
     state = site.call("POST", "/api/order/done")[1]
     assert state["order"]["filled_at"]
@@ -281,3 +282,40 @@ def test_changes_after_filling_become_update_steps(site, monkeypatch):
 
     state = site.call("POST", "/api/order/restart")[1]
     assert state["order"]["cleared_at"] is None and todo(state) == [[("111", 3)], []]
+
+
+# ---- preferences and the order form ----
+
+def test_preferences_are_saved_and_reported(site):
+    state = site.call("GET", "/api/state")[1]
+    assert state["profile"]["days"] == 7 and state["profile_saved"] is False
+    profile = state["profile"] | {"days": 10, "restrictions": " no peanuts "}
+    status, state = site.call("POST", "/api/preferences", {"profile": profile})
+    assert status == 200 and state["profile_saved"]
+    assert (state["profile"]["days"], state["profile"]["restrictions"]) == (10, "no peanuts")
+    status, answer = site.call("POST", "/api/preferences", {"profile": profile | {"days": 0}})
+    assert status == 409 and answer["error"].startswith("Usual order length")
+    assert read(site.dir / "profile.json")["days"] == 10
+    assert site.call("POST", "/api/preferences", {})[0] == 409
+
+
+def test_the_order_form_reaches_the_plan(site, monkeypatch):
+    fake_api(monkeypatch, json.dumps(PLAN))
+    body = {"days": 3, "counts": {"Meals": 1}, "note": " no fish "}
+    assert site.call("POST", "/api/plan", body)[0] == 200
+    state = wait_idle(site)
+    assert state["generation_error"] is None
+    brief = state["plan"]["order"]
+    assert (brief["days"], brief["note"]) == (3, "no fish")
+    assert brief["meals"] == [{"type": "Meals", "count": 1, "servings": 2}]
+    assert state["warnings"] == []
+    state = site.call("POST", "/api/feedback", {"text": "ok"})[1]
+    assert state["orders"][0]["days"] == 3
+
+
+@pytest.mark.parametrize("body", [
+    {"days": 0}, {"days": "7"}, {"days": 99}, {"counts": [1]}, {"counts": {"Nope": 1}},
+    {"counts": {"Meals": -1}}, {"counts": {"Meals": 0}}, {"note": 5}])
+def test_bad_order_forms_never_reach_claude(site, body):
+    assert site.call("POST", "/api/plan", body)[0] == 409
+    assert not site.call("GET", "/api/state")[1]["generating"]

@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """
-feedback.py — Close the weekly loop for MealAgent.
+feedback.py — Close the loop on an order.
 
 Takes the meal plan produced by meal_planner.py (meal_plan.json), appends it to
-feedback.json as a new entry in "weeks", and prompts the user for their feedback
-on the week.
+feedback.json as a new entry in "orders", and prompts the user for their
+feedback on it.
 
-The appended week matches the feedback.json schema:
+The appended entry matches the feedback.json schema:
 
     {
       "planned_on":  "2026-10-02",                   # date meal_plan.json was generated
+      "days":        7,                              # how long the order was meant to last
       "meals":       ["Beef and Bean Chili", ...],   # meal names only
       "other_items": ["whole milk", ...],            # other item names only
       "notes":       "...",                          # copied from the meal plan
@@ -17,10 +18,11 @@ The appended week matches the feedback.json schema:
     }
 
 planned_on lets the planner judge recency by date rather than by counting
-entries, which would treat a ten-week break as one week. Entries recorded
-before the field existed have no date.
+entries, which would hide a long break. Entries recorded before the field
+existed have no date. Files from before orders replaced weeks have a "weeks"
+key; they're read as 7-day orders and rewritten the next time one is recorded.
 
-Run interactively at the end of the week:
+Run interactively once the food is mostly eaten:
 
     python feedback.py
 
@@ -41,6 +43,7 @@ from jsonio import write_json
 BASE = Path(__file__).parent
 MEAL_PLAN_FILE = BASE / "meal_plan.json"
 FEEDBACK_FILE = BASE / "feedback.json"
+DEFAULT_DAYS = 7  # orders from before the length was recorded were for a week
 
 
 # ---------------------------------------------------------------------------
@@ -69,7 +72,7 @@ def load_meal_plan(path: Path) -> dict:
 def load_feedback(path: Path) -> dict:
     """Read feedback history, creating an empty structure if the file is absent."""
     if not path.exists():
-        return {"weeks": []}
+        return {"orders": []}
 
     try:
         with path.open(encoding="utf-8") as f:
@@ -83,9 +86,12 @@ def load_feedback(path: Path) -> dict:
     if not isinstance(history, dict):
         raise MealAgentError(f"{path.name} should contain a JSON object.")
 
-    history.setdefault("weeks", [])
-    if not isinstance(history["weeks"], list):
-        raise MealAgentError(f"'weeks' in {path.name} should be a list.")
+    if "orders" not in history:
+        history["orders"] = history.pop("weeks", [])
+    if not isinstance(history["orders"], list):
+        raise MealAgentError(f"'orders' in {path.name} should be a list.")
+    for entry in history["orders"]:
+        entry.setdefault("days", DEFAULT_DAYS)
 
     return history
 
@@ -117,10 +123,11 @@ def names_from(entries, label: str) -> list[str]:
     return names
 
 
-def build_week(plan: dict, planned_on: str | None = None) -> dict:
-    """Convert a meal plan into a feedback.json week entry (feedback left blank)."""
-    week = {"planned_on": planned_on} if planned_on else {}
-    return week | {
+def build_entry(plan: dict, planned_on: str | None = None) -> dict:
+    """Convert a meal plan into a feedback.json entry (feedback left blank)."""
+    entry = {"planned_on": planned_on} if planned_on else {}
+    return entry | {
+        "days": (plan.get("order") or {}).get("days", DEFAULT_DAYS),
         "meals": names_from(plan.get("meals"), "meal"),
         "other_items": names_from(plan.get("other_items"), "other item"),
         "notes": str(plan.get("notes", "")).strip(),
@@ -128,60 +135,92 @@ def build_week(plan: dict, planned_on: str | None = None) -> dict:
     }
 
 
-def already_recorded(history: dict, week: dict) -> bool:
-    """True if the most recent recorded week has the same meals as this plan."""
-    weeks = history.get("weeks", [])
-    if not weeks:
+NO_REPEAT_DAYS = 14
+LOVED_ONLY_DAYS = 56
+
+
+def repeat_rule(age: int, days: int) -> str:
+    """Whether meals from an order planned `age` days ago may come back."""
+    if age <= max(NO_REPEAT_DAYS, days):
+        return "do not repeat"
+    if age <= LOVED_ONLY_DAYS:
+        return "repeat only if the feedback loved it"
+    return "free to repeat"
+
+
+def past_orders(history: dict, today: date) -> list[dict]:
+    """The history with ages and repeat rules worked out, newest first.
+
+    An undated order is at least as old as the next dated one after it.
+    """
+    out, later = [], None
+    for entry in reversed(history["orders"]):
+        planned_on = entry.get("planned_on")
+        later = planned_on or later
+        age = max(0, (today - date.fromisoformat(later)).days) if later else None
+        out.append({
+            "age": age, "dated": bool(planned_on), "days": entry["days"],
+            "rule": repeat_rule(age, entry["days"]) if later else "date unknown, avoid repeating",
+            "meals": entry.get("meals", []), "other_items": entry.get("other_items", []),
+            "feedback": entry.get("feedback", ""),
+        })
+    return out
+
+
+def already_recorded(history: dict, entry: dict) -> bool:
+    """True if the most recent recorded order has the same meals as this plan."""
+    orders = history.get("orders", [])
+    if not orders:
         return False
-    return weeks[-1].get("meals") == week["meals"]
+    return orders[-1].get("meals") == entry["meals"]
 
 
-def prepare_week(
+def prepare_entry(
     plan_path: Path, history_path: Path, *, force: bool = False
 ) -> tuple[dict, dict]:
     """Load the history and build this plan's entry. Writes nothing.
 
-    Returns (history, week); raises if there is nothing to record or the plan
+    Returns (history, entry); raises if there is nothing to record or the plan
     is already the latest entry (unless force).
     """
     plan = load_meal_plan(plan_path)
     history = load_feedback(history_path)
-    week = build_week(plan, planned_on=plan_date(plan_path))
+    entry = build_entry(plan, planned_on=plan_date(plan_path))
 
-    if not week["meals"]:
+    if not entry["meals"]:
         raise MealAgentError("Meal plan contains no meals — nothing to record.")
-    if already_recorded(history, week) and not force:
+    if already_recorded(history, entry) and not force:
         raise MealAgentError(
             f"The last entry in {history_path.name} already has "
             "these exact meals.\n"
             "        This plan looks like it was recorded already. "
             "Use --force to append anyway."
         )
-    return history, week
+    return history, entry
 
 
-def record_week(plan_path: Path, history_path: Path, text: str) -> dict:
+def record_order(plan_path: Path, history_path: Path, text: str) -> dict:
     """Append the current plan plus the user's feedback to the history."""
-    history, week = prepare_week(plan_path, history_path)
-    week["feedback"] = text.strip()
-    history["weeks"].append(week)
+    history, entry = prepare_entry(plan_path, history_path)
+    entry["feedback"] = text.strip()
+    history["orders"].append(entry)
     save_feedback(history_path, history)
-    return week
+    return entry
 
 
-def prompt_for_feedback(week: dict) -> str:
-    """Show the week, then collect free-text feedback from the user."""
+def prompt_for_feedback(entry: dict) -> str:
+    """Show the order, then collect free-text feedback from the user."""
     print("\n" + "=" * 60)
-    print("THIS WEEK'S PLAN")
+    print("THIS ORDER'S PLAN")
     print("=" * 60)
-    for name in week["meals"]:
+    for name in entry["meals"]:
         print(f"  • {name}")
-    if week["other_items"]:
-        print("\n  other items: " + ", ".join(week["other_items"]))
+    if entry["other_items"]:
+        print("\n  other items: " + ", ".join(entry["other_items"]))
     print("=" * 60)
 
     print(
-        "\nHow did the week go? What worked, what didn't, anything to change"
+        "\nHow did the order go? What worked, what didn't, anything to change"
         "\nnext time. Blank line to finish, Ctrl-C to abort.\n"
     )
 
@@ -210,7 +249,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         prog="feedback.py",
         description=(
-            "Append this week's meal plan to the feedback history and record "
+            "Append the current meal plan to the feedback history and record "
             "how it went."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -237,7 +276,7 @@ examples:
     )
     mode.add_argument(
         "--skip-feedback", action="store_true",
-        help="Record the week with an empty feedback field"
+        help="Record the order with an empty feedback field"
     )
     parser.add_argument(
         "--force", action="store_true",
@@ -250,7 +289,7 @@ examples:
     args = parser.parse_args()
 
     try:
-        history, week = prepare_week(
+        history, entry = prepare_entry(
             args.meal_plan, args.feedback_file, force=args.force)
     except MealAgentError as e:
         print(f"[error] {e}")
@@ -259,31 +298,31 @@ examples:
         print(f"[info] {args.feedback_file.name} not found — starting a new history.")
 
     if args.feedback is not None:
-        week["feedback"] = args.feedback.strip()
+        entry["feedback"] = args.feedback.strip()
     elif args.skip_feedback:
-        week["feedback"] = ""
+        entry["feedback"] = ""
     else:
-        week["feedback"] = prompt_for_feedback(week)
-        if not week["feedback"]:
-            print("[warn] No feedback given — recording the week with it blank.")
+        entry["feedback"] = prompt_for_feedback(entry)
+        if not entry["feedback"]:
+            print("[warn] No feedback given — recording the order with it blank.")
 
     if args.dry_run:
         print("\n[dry-run] Would append to "
               f"{args.feedback_file.name}:\n")
-        print(json.dumps(week, indent=2, ensure_ascii=False))
+        print(json.dumps(entry, indent=2, ensure_ascii=False))
         return
 
-    history["weeks"].append(week)
+    history["orders"].append(entry)
     save_feedback(args.feedback_file, history)
 
     print(
-        f"\nRecorded week {len(history['weeks'])} in "
+        f"\nRecorded order {len(history['orders'])} in "
         f"{args.feedback_file.name} "
-        f"({len(week['meals'])} meal(s), "
-        f"{len(week['other_items'])} other item(s))."
+        f"({len(entry['meals'])} meal(s), "
+        f"{len(entry['other_items'])} other item(s))."
     )
-    if week["feedback"]:
-        print("Next week's plan will take this feedback into account.")
+    if entry["feedback"]:
+        print("The next plan will take this feedback into account.")
 
 
 if __name__ == "__main__":
