@@ -62,3 +62,18 @@ def test_counts_can_be_set_for_one_order():
 def test_too_many_meals_is_refused():
     with pytest.raises(MealAgentError, match="more than"):
         preferences.make_brief(PROFILE, 7, {"Prep": 15, "Never": 10})
+
+
+# ---- models ----
+
+def test_models_default_and_never_cost_more_than_opus_5_6():
+    profile = preferences.Profile()
+    assert (profile.planning_model, profile.matching_model) == ("claude-opus-5-6", "claude-sonnet-5-6")
+    assert all(cost_in <= 4 and cost_out <= 20 for _, cost_in, cost_out in preferences.MODELS.values())
+
+
+@pytest.mark.parametrize("field, label", [
+    ("planning_model", "Meal planning model"), ("matching_model", "Grocery matching model")])
+def test_a_model_not_on_the_list_is_refused(field, label):
+    with pytest.raises(MealAgentError, match=label):
+        preferences.save({field: "claude-fable-5-2"})

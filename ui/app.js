@@ -385,7 +385,7 @@ function orderCard() {
 
   if (!order) return h("section", { class: "card" },
     h("h2", null, "Fill a cart at Save-On-Foods"),
-    h("p", { class: "muted" }, "Finds each item, lets you check the choices, then fills your cart. You check out and pay yourself. Each cart makes one or two small paid Claude calls."),
+    h("p", { class: "muted" }, "Finds each item, lets you check the choices, then fills your cart. You check out and pay yourself. Each cart makes one or two small paid Claude calls, using " + modelName(state.profile.matching_model) + "."),
     jobCard(), h("div", { class: "row" }, start("Find these groceries", "primary"), check));
 
   const chosen = order.lines.filter((l) => l.include && l.choice);
@@ -502,7 +502,7 @@ function askForm() {
     h("div", { class: "row" },
       button("Generate plan", generate, "primary", { disabled: busy || generating || Boolean(prefs), "data-key": "generate" }),
       h("span", { class: "muted small" }, prefs ? "Save or discard your changes in Preferences first."
-        : "Makes one paid Claude call.")),
+        : `Makes one paid Claude call, using ${modelName(profile.planning_model)}.`)),
   ];
 }
 
@@ -701,6 +701,8 @@ function feedbackStep() {
       }, null, { disabled: busy || generating })));
 }
 
+const modelName = (id) => state.models.find((m) => m.id === id).name;
+
 // ---- preferences -----------------------------------------------------------
 
 function preferencesView() {
@@ -726,6 +728,11 @@ function preferencesView() {
       oninput: (e) => change(false, (d) => { get(d)[key] = e.target.value; }) }));
   const field = (label, control) => h("label", { class: "field" }, h("span", null, label), control);
   const top = (d) => d;
+  const model = (key, label, hint) => h("label", { class: "field" }, h("span", null, label),
+    h("span", { class: "muted small" }, hint),
+    h("select", { "data-key": "p-" + key, disabled: locked, onchange: (e) => { const id = e.target.value; change(true, (d) => { d[key] = id; }); } },
+      state.models.map((m) => h("option", { value: m.id, selected: m.id === p[key] },
+        `${m.name} ($${m.input.toFixed(2)} in, $${m.output.toFixed(2)} out)`))));
 
   const mealType = (_, i) => {
     const at = (d) => d.meal_types[i];
@@ -788,6 +795,11 @@ function preferencesView() {
           { disabled: locked, "data-key": "add-always" }))),
       text(top, "snacks", "p-snacks", "Example snacks", "Shows your taste. Not everything here is bought each time.", null),
       text(top, "snack_amount", "p-snack-amount", "How much to get, and price range", null, "e.g. four or five snacks, about $25 in total")),
+    h("section", { class: "card" }, h("h2", null, "Claude models"),
+      h("p", { class: "muted small" }, "Prices are per million tokens, which are pieces of words. In testing, a 7-day plan cost about $0.17 on Opus 5.6, $0.13 on Sonnet 5.5, $0.08 on Sonnet 5.6 and $0.01 on Haiku 5.5."),
+      h("div", { class: "fields" },
+        model("planning_model", "Meal planning", "Chooses the meals and amounts. Opus 5.6 wasted the least food in testing."),
+        model("matching_model", "Grocery matching", "Picks a store product for each item on your list."))),
     actions(),
   ];
 }

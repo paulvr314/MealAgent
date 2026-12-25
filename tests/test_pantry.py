@@ -35,6 +35,7 @@ def test_near_matches_catch_drift(name, expected):
     "rice crackers",       # different head noun
     "red bell pepper",     # shares a head, but neither is a subset
     "cherry tomatoes",
+    "microwave rice",      # its own product, not the staple
     "",
 ])
 def test_near_matches_ignore_unrelated_names(name):

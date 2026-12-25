@@ -1,6 +1,8 @@
 """Shared fixtures: every test runs against throwaway state files in tmp_path."""
 
 import json
+from contextlib import nullcontext
+from types import SimpleNamespace
 
 import pytest
 
@@ -37,3 +39,10 @@ def pantry_file(tmp_path, monkeypatch):
 
 def read(path):
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def fake_client(create):
+    """An API client whose streamed calls return create(**request)."""
+    def stream(**request):
+        return nullcontext(SimpleNamespace(get_final_message=lambda: create(**request)))
+    return SimpleNamespace(messages=SimpleNamespace(stream=stream))

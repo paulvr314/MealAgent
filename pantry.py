@@ -40,6 +40,11 @@ def normalize(name: str) -> str:
     return " ".join(name.strip().lower().split())
 
 
+# Ready-to-eat forms are bought as their own item: microwave rice isn't drift
+# from the "rice" staple.
+READY_MADE = {"microwave", "microwavable", "precooked", "instant"}
+
+
 def find_near_matches(name: str, keys: Iterable[str]) -> list[str]:
     """Pantry keys that `name` probably refers to, for naming-drift warnings.
 
@@ -65,6 +70,8 @@ def find_near_matches(name: str, keys: Iterable[str]) -> list[str]:
         if key == name or not key_words or key_words[-1] != words[-1]:
             continue
         key_tokens = set(key_words)
+        if (key_tokens ^ tokens) & READY_MADE:
+            continue
         if key_tokens <= tokens or tokens <= key_tokens:
             matches.append(key)
     return sorted(matches)

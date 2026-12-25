@@ -37,10 +37,14 @@ from jsonio import write_json
 
 load_dotenv()
 
-MODEL = "claude-sonnet-5-5"
-# Sonnet 5.5 always thinks, and thinking tokens count against this cap.
-# The SDK refuses non-streaming calls much above this.
-MAX_TOKENS = 20000
+# These two only think when asked; every other model on offer does by default.
+THINKING = {
+    "claude-sonnet-4-6": {"type": "adaptive"},
+    "claude-haiku-4-5": {"type": "enabled", "budget_tokens": 16000},
+}
+# Thinking counts against this cap, and a 7-day plan has used 19,000 tokens.
+# Only what's used is billed. The SDK needs streaming for a cap this high.
+MAX_TOKENS = 64000
 
 # ── Pydantic models ───────────────────────────────────────────────────────────
 # Field descriptions are surfaced to the model through the output schema, so
@@ -103,7 +107,9 @@ class Meal(BaseModel):
         description="Realistic calories per serving, for the stated serving size.",
     )
     servings: int = Field(description="Number of servings this meal produces.")
-    ingredients: list[PlanItem]
+    ingredients: list[PlanItem] = Field(description=(
+        "Everything to buy or take from the pantry for this meal. Leave out food "
+        "the user says they already have."))
 
 class MealPlan(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -114,7 +120,7 @@ class MealPlan(BaseModel):
     )
     notes: str = Field(
         description=(
-            "Short plain-language paragraph explaining why this set of meals "
+            "At most 120 words of plain language explaining why this set of meals "
             "was chosen, which ingredients are shared, what is left over, what "
             "to freeze, and anything assumed or not possible."
         )
@@ -219,6 +225,22 @@ def build_user_message(brief: dict, profile: preferences.Profile, snapshot: dict
     ]
     return "\n\n".join(f"<{tag}>\n{text}\n</{tag}>" for tag, text in sections) + "\n\nPlan this order."
 
+# ── Calling Claude ──────────────────────────────────────────────────────────
+
+def ask(client, **request):
+    """One paid API call, streamed so long answers can't time out."""
+    if request["model"] in THINKING:
+        request["thinking"] = THINKING[request["model"]]
+    try:
+        with client.messages.stream(**request) as stream:
+            return stream.get_final_message()
+    except anthropic.APIStatusError as e:
+        if "credit balance" in str(e).lower():
+            raise MealAgentError(
+                "Your Claude API credit has run out. Add credit under Billing at "
+                "platform.claude.com, then try again.") from e
+        raise
+
 # ── Response extraction ───────────────────────────────────────────────────────
 
 def extract_plan_text(response) -> str:
@@ -236,6 +258,11 @@ def extract_plan_text(response) -> str:
     if response.stop_reason == "refusal":
         raise MealAgentError(
             f"The model declined the request: {response.stop_details}")
+
+    if response.stop_reason == "schema_enforcement_failed":
+        raise MealAgentError(
+            "Claude's answer didn't come back in a usable format. Try again, or "
+            "choose another model in Preferences.")
 
     text = "".join(b.text for b in response.content if b.type == "text")
     if not text:
@@ -340,8 +367,9 @@ def generate_plan(brief: dict | None = None, *, force: bool = False, client=None
     client = client or anthropic.Anthropic()
     print("Calling Claude API…")
 
-    response = client.messages.create(
-        model=MODEL,
+    response = ask(
+        client,
+        model=profile.planning_model,
         max_tokens=MAX_TOKENS,
         system=system_prompt,
         messages=[{"role": "user", "content": user_message}],

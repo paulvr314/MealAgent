@@ -42,7 +42,7 @@ textarea { width: 100%; min-height: 130px; resize: vertical; }
 textarea.short { min-height: 76px; field-sizing: content; }
 .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 0 16px; align-items: end; }
 .field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 14px; }
-.field input { width: 100%; }
+.field input, .field select { width: 100%; }
 .pair input { width: 130px; }
 .pair input.grow { width: auto; }
 details.card > summary { margin-bottom: 0; }

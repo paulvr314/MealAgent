@@ -30,6 +30,21 @@ MAX_MEALS = 20
 LONG = Field(default="", max_length=4000)
 SHORT = Field(default="", max_length=300)
 
+# Models the user can choose: name, then $ per million tokens in and out.
+# Only models that cost no more than Opus 5.6 and support structured outputs.
+MODELS = {
+    "claude-opus-5-6":   ("Opus 5.6", 4, 20),
+    "claude-opus-5-5":   ("Opus 5.5", 4, 20),
+    "claude-sonnet-5-6": ("Sonnet 5.6", 2, 10),
+    "claude-sonnet-5-5": ("Sonnet 5.5", 2, 10),
+    "claude-sonnet-5":   ("Sonnet 5", 2, 10),
+    "claude-sonnet-4-6": ("Sonnet 4.6", 3, 15),
+    "claude-haiku-5-5":  ("Haiku 5.5", 0.10, 0.50),
+    "claude-haiku-4-5":  ("Haiku 4.5", 1, 5),
+}
+PLANNING_MODEL = "claude-opus-5-6"
+MATCHING_MODEL = "claude-sonnet-5-6"
+
 
 class _Answers(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
@@ -62,6 +77,15 @@ class Profile(_Answers):
     always_buy: list[AlwaysBuy] = Field(default_factory=list, max_length=40)
     snacks: str = LONG
     snack_amount: str = LONG
+    planning_model: str = PLANNING_MODEL
+    matching_model: str = MATCHING_MODEL
+
+    @field_validator("planning_model", "matching_model")
+    @classmethod
+    def _model_offered(cls, model):
+        if model not in MODELS:
+            raise ValueError("choose one of the listed models")
+        return model
 
     @field_validator("meal_types", "always_buy")
     @classmethod
@@ -76,6 +100,7 @@ LABELS = {
     "days": "Usual order length", "budget": "Budget", "meal_types": "Meal types",
     "always_buy": "Always buy", "count": "How many", "servings": "Servings",
     "name": "Name", "amount": "Amount",
+    "planning_model": "Meal planning model", "matching_model": "Grocery matching model",
 }
 
 

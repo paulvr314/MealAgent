@@ -120,6 +120,8 @@ def build_state() -> dict:
         "categories": sorted(pantry.KNOWN_CATEGORIES),
         "orders": history["orders"],
         "profile": preferences.load().model_dump(mode="json"),
+        "models": [{"id": id, "name": name, "input": cost_in, "output": cost_out}
+                   for id, (name, cost_in, cost_out) in preferences.MODELS.items()],
         "profile_saved": preferences.PROFILE_FILE.exists(),
         "generating": Generation.running,
         "generation_error": Generation.error,

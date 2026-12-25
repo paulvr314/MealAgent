@@ -2,12 +2,15 @@ import json
 from datetime import date
 from types import SimpleNamespace
 
+import anthropic
+import httpx2
 import pytest
 from pydantic import ValidationError
 
 import meal_planner as mp
 import order
 import preferences
+from conftest import fake_client
 from errors import MealAgentError
 
 
@@ -164,3 +167,34 @@ def test_extract_skips_thinking_blocks():
 def test_extract_raises_on_unusable_stop(stop_reason):
     with pytest.raises(MealAgentError):
         mp.extract_plan_text(response(stop_reason, SimpleNamespace(type="text", text="{")))
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("Your credit balance is too low to access the Anthropic API.", MealAgentError),
+    ("Something else", anthropic.APIStatusError)])
+def test_running_out_of_credit_is_explained(text, expected):
+    reply = httpx2.Response(400, request=httpx2.Request("POST", "https://example.com"))
+
+    def create(**request):
+        raise anthropic.APIStatusError(text, response=reply, body=None)
+    client = SimpleNamespace(messages=SimpleNamespace(stream=create))
+    with pytest.raises(expected) as caught:
+        mp.ask(client, model="m")
+    assert ("run out" in str(caught.value)) is (expected is MealAgentError)
+
+
+def test_the_planner_uses_the_chosen_model(tmp_path, monkeypatch, pantry_file):
+    monkeypatch.setattr(mp, "BASE", tmp_path)
+    (tmp_path / "meal_planner_prompt.md").write_text("system", encoding="utf-8")
+    seen = []
+
+    def create(**request):
+        seen.append(request)
+        return SimpleNamespace(stop_reason="schema_enforcement_failed", content=[])
+    for answers in ({}, {"planning_model": "claude-sonnet-4-6", "matching_model": "claude-haiku-5-5"}):
+        preferences.save(answers)
+        with pytest.raises(MealAgentError, match="another model"):
+            mp.generate_plan(client=fake_client(create), force=True)
+    assert [r["model"] for r in seen] == ["claude-opus-5-6", "claude-sonnet-4-6"]
+    assert "thinking" not in seen[0] and seen[1]["thinking"] == {"type": "adaptive"}
+    assert "claude-" not in seen[1]["messages"][0]["content"]

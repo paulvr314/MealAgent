@@ -13,7 +13,7 @@ import app
 import feedback
 import meal_planner
 import shopping_list
-from conftest import read
+from conftest import fake_client, read
 
 PLAN = {
     "meals": [{"name": "Stir Fry", "meal_type": "Meals", "estimated_calories": 900, "servings": 2, "ingredients": [
@@ -67,7 +67,7 @@ def fake_api(monkeypatch, text, gate=None):
         return SimpleNamespace(stop_reason="end_turn", stop_details=None,
                                content=[SimpleNamespace(type="text", text=text)])
     monkeypatch.setattr(meal_planner.anthropic, "Anthropic",
-                        lambda: SimpleNamespace(messages=SimpleNamespace(create=create)))
+                        lambda: fake_client(create))
 
 
 def wait_idle(site):

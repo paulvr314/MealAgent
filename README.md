@@ -36,6 +36,7 @@ Everything below, on one page with four tabs:
   On Plan you choose how many days to cover, adjust the meal counts and add a request.
 - **Preferences** holds your answers: restrictions, targets, budget, meal types, items to
   always buy and snacks. Amounts are for your usual order length; other lengths are scaled.
+  It's also where you choose the Claude models for meal planning and grocery matching.
 - **Pantry** shows staples by category. Click one to switch it between in stock and out.
 - **History** lists past orders with your feedback.
 

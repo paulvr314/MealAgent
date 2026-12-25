@@ -7,8 +7,9 @@ from types import SimpleNamespace
 import pytest
 
 import order
+import preferences
 import shopping_list
-from conftest import read
+from conftest import fake_client, read
 from errors import MealAgentError
 
 LIST = {"generated_at": "2026-12-22T10:00:00", "restock": [], "untracked": [],
@@ -28,7 +29,7 @@ def client(calls=None, **answer):
             calls.append(kwargs["messages"][0]["content"])
         return SimpleNamespace(stop_reason="end_turn", stop_details=None, content=[
             SimpleNamespace(type="text", text=json.dumps({"matches": [answer]}))])
-    return SimpleNamespace(messages=SimpleNamespace(create=create))
+    return fake_client(create)
 
 
 def build(candidates, api):
@@ -266,3 +267,38 @@ def test_bulk_cost_and_remembered_price(pantry_file):
 def test_cost_per_pound_and_kilogram(pantry_file, price, cost):
     line = build([bulk(price=price)], client(needed_amount=500, pack_amount=None))
     assert order.line_cost(line) == cost
+
+
+# ---- restrictions ----
+
+def test_restrictions_reach_the_matcher(pantry_file):
+    calls = []
+    build([product("1")], client(calls))
+    assert "restrictions" not in calls[0]
+    preferences.save({"restrictions": "peanut\n\nallergy"})
+    build([product("1")], client(calls))
+    assert calls[1].startswith("The household's allergies and restrictions: peanut allergy\n\nLine 0")
+
+
+def test_last_times_product_can_be_turned_down_for_a_restriction(pantry_file):
+    order.PRODUCT_MAP_FILE.write_text(json.dumps(
+        {"black beans": {"id": "2", "product": "x", "query": "beans"}}), encoding="utf-8")
+    preferences.save({"restrictions": "no soy"})
+    found, calls = [product("1", "Other"), product("2")], []
+    assert build(found, client(calls, choice=0))["choice"] == "1"
+    assert calls[0].count("BOUGHT LAST TIME") == 1 and "Other" in calls[0]
+    line = build(found, client(choice=None))
+    assert (line["choice"], line["include"]) == (None, False)
+    assert "_usual" not in line and len(line["candidates"]) == 2
+
+
+def test_the_matcher_uses_the_chosen_model(pantry_file):
+    seen = []
+
+    def create(**request):
+        seen.append(request["model"])
+        return client().messages.stream(**request).__enter__().get_final_message()
+    build([product("1")], fake_client(create))
+    preferences.save({"planning_model": "claude-opus-5-5", "matching_model": "claude-haiku-5-5"})
+    build([product("1")], fake_client(create))
+    assert seen == ["claude-sonnet-5-6", "claude-haiku-5-5"]
