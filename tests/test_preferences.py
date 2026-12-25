@@ -72,6 +72,13 @@ def test_models_default_and_never_cost_more_than_opus_5_6():
     assert all(cost_in <= 4 and cost_out <= 20 for _, cost_in, cost_out in preferences.MODELS.values())
 
 
+@pytest.mark.parametrize("model, measured", [  # prompt_tests/2026-12-24.md, 7 days
+    ("claude-opus-5-6", 0.172), ("claude-sonnet-5-6", 0.080),
+    ("claude-sonnet-5-5", 0.135), ("claude-haiku-5-5", 0.009)])
+def test_planning_estimates_match_the_measured_costs(model, measured):
+    assert preferences.call_costs(model)["planning_cost"] == pytest.approx(measured, rel=0.05)
+
+
 @pytest.mark.parametrize("field, label", [
     ("planning_model", "Meal planning model"), ("matching_model", "Grocery matching model")])
 def test_a_model_not_on_the_list_is_refused(field, label):

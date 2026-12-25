@@ -46,6 +46,30 @@ MODELS = {
 PLANNING_MODEL = "claude-opus-5-6"
 MATCHING_MODEL = "claude-sonnet-5-6"
 
+# Tokens one call uses, for the price estimates on the page. Planning is for a
+# 7-day order: averages from prompt_tests/2026-12-24.md, and a middling guess for
+# models not tested. Matching hasn't been measured: input is from the size of a
+# real 14-item order, output (which includes thinking) is a guess.
+PLANNING_INPUT = 9_600
+PLANNING_OUTPUT = {
+    "claude-opus-5-6": 6_700,
+    "claude-sonnet-5-6": 6_100,
+    "claude-sonnet-5-5": 11_600,
+    "claude-haiku-5-5": 16_700,
+}
+UNTESTED_OUTPUT = 10_000
+MATCHING_INPUT, MATCHING_OUTPUT = 15_000, 4_000
+
+
+def call_costs(model: str) -> dict[str, float]:
+    """Estimated $ for one planning call and one matching call."""
+    _, cost_in, cost_out = MODELS[model]
+    planned = PLANNING_OUTPUT.get(model, UNTESTED_OUTPUT)
+    return {
+        "planning_cost": (PLANNING_INPUT * cost_in + planned * cost_out) / 1e6,
+        "matching_cost": (MATCHING_INPUT * cost_in + MATCHING_OUTPUT * cost_out) / 1e6,
+    }
+
 
 class _Answers(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)

@@ -126,8 +126,8 @@ def build_state() -> dict:
         "categories": sorted(pantry.KNOWN_CATEGORIES),
         "orders": history["orders"],
         "profile": preferences.load().model_dump(mode="json"),
-        "models": [{"id": id, "name": name, "input": cost_in, "output": cost_out}
-                   for id, (name, cost_in, cost_out) in preferences.MODELS.items()],
+        "models": [{"id": id, "name": name, **preferences.call_costs(id)}
+                   for id, (name, _, _) in preferences.MODELS.items()],
         "profile_saved": preferences.PROFILE_FILE.exists(),
         "example": preferences.example().model_dump(mode="json"),
         "common_staples": pantry.common_staples(),

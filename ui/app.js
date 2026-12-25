@@ -824,11 +824,11 @@ function preferencesView() {
       oninput: (e) => change(false, (d) => { get(d)[key] = e.target.value; }) }));
   const field = (label, control) => h("label", { class: "field" }, h("span", null, label), control);
   const top = (d) => d;
-  const model = (key, label, hint) => h("label", { class: "field" }, h("span", null, label),
+  const model = (key, cost, label, hint) => h("label", { class: "field" }, h("span", null, label),
     h("span", { class: "muted small" }, hint),
     h("select", { "data-key": "p-" + key, disabled: locked, onchange: (e) => { const id = e.target.value; change(true, (d) => { d[key] = id; }); } },
       state.models.map((m) => h("option", { value: m.id, selected: m.id === p[key] },
-        `${m.name} ($${m.input.toFixed(2)} in, $${m.output.toFixed(2)} out)`))));
+        `${m.name} (${m[cost] < 0.005 ? "under $0.01" : `about $${m[cost].toFixed(2)}`})`))));
 
   const mealType = (_, i) => {
     const at = (d) => d.meal_types[i];
@@ -899,10 +899,10 @@ function preferencesView() {
       h("p", { class: "muted small" }, state.has_key ? "✓ A key is saved on this computer." : "Add a key to make plans."),
       state.has_key ? h("details", { open: keyDraft !== "" }, h("summary", { "data-key": "key-open" }, "Use a different key"), keyForm()) : keyForm()),
     h("section", { class: "card" }, h("h2", null, "Claude models"),
-      h("p", { class: "muted small" }, "Prices are per million tokens, which are pieces of words. In testing, a 7-day plan cost about $0.17 on Opus 5.6, $0.13 on Sonnet 5.5, $0.08 on Sonnet 5.6 and $0.01 on Haiku 5.5."),
+      h("p", { class: "muted small" }, "Prices are rough estimates for one use: planning a 7-day order, or matching a list of about 15 items. Longer orders and lists cost more. Filling a cart sometimes needs a second matching."),
       h("div", { class: "fields" },
-        model("planning_model", "Meal planning", "Chooses the meals and amounts. Opus 5.6 wasted the least food in testing."),
-        model("matching_model", "Grocery matching", "Picks a store product for each item on your list."))),
+        model("planning_model", "planning_cost", "Meal planning", "Chooses the meals and amounts. Opus 5.6 wasted the least food in testing."),
+        model("matching_model", "matching_cost", "Grocery matching", "Picks a store product for each item on your list."))),
     actions(),
   ];
 }
